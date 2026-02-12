@@ -1,0 +1,47 @@
+# -------------------------
+# in.00_relax_and_ifcs.lmp
+# -------------------------
+units		metal
+processors	* * *
+boundary	p p p
+atom_style	atomic
+atom_modify	map yes
+read_data	si.lmp
+pair_style	sw
+pair_coeff	* * potentials/Si.sw Si
+mass		1 28.085
+
+thermo_style custom step cella cellb cellc
+
+variable        natoms equal count(all)
+
+# ( A ) Relax UNIT CELL ( positions + cell )
+min_style       cg
+fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
+minimize        1.0e-30 1.0e-30 1000000 1000000
+unfix           MIN
+
+write_data      si_relaxed.lmp
+
+# Build supercell
+replicate       3 3 3
+
+# ( B ) Relax SUPERCELL again ( highly recommended )
+min_style       cg
+fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
+minimize        1.0e-30 1.0e-30 1000000 1000000
+unfix           MIN
+write_data      si_supercell.lmp
+
+# Group for PHONON package commands
+group 		core id 1:${natoms}
+
+# Finite difference displacements ( Angstrom )
+variable gamma2 equal 1.0 e -2
+variable gamma3 equal 4.0 e -2
+
+print " calculating dynamical matrix ( harmonic IFCs ) "
+dynamical_matrix core eskm ${gamma2} file Dyn.form binary no fold yes
+
+print " calculating third order IFCs "
+third_order core eskm ${gamma3} file THIRD binary no fold yes

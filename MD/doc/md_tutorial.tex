@@ -1,0 +1,529 @@
+% !TEX program = pdflatex
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,margin=2.1cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{listings}
+\usepackage{graphicx}
+
+% --------- Styling ---------
+\definecolor{TemonaBlue}{HTML}{0B3D4A}
+\definecolor{LightBox}{HTML}{F2F6F8}
+\definecolor{CodeBG}{HTML}{F2F2F2}
+\definecolor{GridGray}{HTML}{B6C2CC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=TemonaBlue,
+  urlcolor=TemonaBlue,
+  citecolor=TemonaBlue
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{TemonaBlue}{\textbf{MD Tutorial}}}
+\rhead{\textcolor{TemonaBlue}{\thepage}}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{TemonaBlue}\leaders\hrule height \headrulewidth\hfill}}
+
+\lstdefinestyle{md}{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{GridGray},
+  frameround=ffff,
+  breaklines=true,
+  tabsize=2,
+  showstringspaces=false
+}
+\lstset{style=md}
+
+\newcommand{\boxnote}[1]{%
+  \vspace{0.25em}
+  \noindent
+  \colorbox{LightBox}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}%
+  }
+  \vspace{0.55em}
+}
+
+\title{\textcolor{TemonaBlue}{\Huge Molecular Dynamics with LAMMPS}}
+\author{Riccardo Dettori}
+\date{}
+
+\begin{document}
+\maketitle
+
+\boxnote{
+\textbf{Scope:} general MD workflow for solids (and a short look at liquids), using LAMMPS.\\
+\textbf{Core skills:} (i) proper timestep choice, (ii) total energy conservation checks, (iii) NVE/NVT/NPT ensemble usage,
+(iv) printing and diagnosing quantities, (v) RDF from trajectories, (vi) atomic velocities distribution.\\[0.2em]
+\textbf{Benchmark:} crystalline Si (diamond) with Tersoff.\\
+\textbf{Deliverables:} plots + short written answers (treat as a lab report).\\[0.4em]
+\textbf{Important:} for theoretical considerations, please refer to the following book chapter ([1] \url{https://doi.org/10.1016/B978-0-12-821978-2.00095-7}.\\[0.4em]
+\textbf{Very important:} \textbf{always} refer to the \texttt{LAMMPS} manual (\url{https://docs.lammps.org}.)\\[0.4em]
+\textbf{FUNDAMENTAL:} This tutorial assumes that you are already familiar with Molecular Dynamics simulations, with the concept of timestep, thermostats, NVT, NVE, etc. If not, it is \textbf{mandatory} to study MD first. There is a (very short) primer on MD in the book chapter [1] \url{https://doi.org/10.1016/B978-0-12-821978-2.00095-7}, but a more detailed explanation can be found in the books by Allen and Tildesly, Computer Simulation of Liquids ([2] \url{https://doi.org/10.1093/oso/9780198803195.001.0001}) and Frenkel and Smit, Understanding Molecular Simulation ([3] url{https://doi.org/10.1016/B978-0-12-267351-1.X5000-7})
+}
+
+\tableofcontents
+\newpage
+
+% =========================================================
+\section{What doing MD really means}
+An MD simulation is not “press run and get science”.
+It is:
+\begin{enumerate}[leftmargin=1.2em]
+\item a \textbf{model}: a potential (classical) that defines forces,
+\item a \textbf{numerical method}: an integrator with timestep $\Delta t$,
+\item an \textbf{ensemble choice}: NVE/NVT/NPT (what is conserved vs controlled),
+\item a \textbf{diagnostic loop}: you verify stability and equilibrium before trusting outputs.
+\end{enumerate}
+
+\subsection{The workflow you should internalize}
+\begin{enumerate}[leftmargin=1.2em]
+\item \textbf{Build} a reasonable initial structure.
+\item \textbf{Minimize} (remove overlaps/strain and large forces).
+\item \textbf{Equilibrate} at target conditions (NVT and/or NPT).
+\item \textbf{Validate} numerics with short NVE tests (energy conservation vs timestep).
+\item \textbf{Produce} data in a production run (often NVE or gentle NVT/NPT).
+\item \textbf{Analyze} structure and statistics (RDF, distributions, etc.).
+\end{enumerate}
+
+\boxnote{
+\textbf{Common failure mode:} skipping validation.
+A simulation can look stable while drifting slowly, being under-equilibrated, or being numerically unstable.
+In this tutorial, every result must come with at least one diagnostic plot.
+}
+
+% =========================================================
+\section{LAMMPS essentials: units, timestep, and output}
+\subsection{Units and implications}
+Use \texttt{units metal} in all inputs here:
+\begin{itemize}[leftmargin=1.2em]
+\item time: ps \quad (1 fs = 0.001 ps)
+\item length: \AA
+\item energy: eV
+\item pressure: bar
+\item temperature: K
+\end{itemize}
+So a 1 fs timestep is:
+\begin{lstlisting}
+timestep 0.001
+\end{lstlisting}
+
+\subsection{Thermo output vs ``clean'' data files}
+Thermo output prints to the log and is convenient for monitoring:
+\begin{lstlisting}
+thermo 100
+thermo_style custom step time temp pe ke etotal press vol lx ly lz
+thermo_modify flush yes
+\end{lstlisting}
+But logs contain lots of text. For analysis you usually want a clean file.
+Use \texttt{fix print} and \textbf{variables}:
+
+\begin{lstlisting}
+variable stepV equal step
+variable timeV equal time
+variable tempV equal temp
+variable peV   equal pe
+variable keV   equal ke
+variable etotV equal etotal
+
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${peV} ${keV} ${etotV}" file thermo_clean.dat screen no title "# step time(ps) T(K) PE(eV) KE(eV) Etot(eV)"
+\end{lstlisting}
+
+\subsection{Trajectories}
+For structure (RDF), dump positions:
+\begin{lstlisting}
+dump        Dpos all custom 100 dump_pos.lammpstrj id type x y z
+dump_modify Dpos sort id
+\end{lstlisting}
+For Maxwell-Boltzmann checks, dump velocities:
+\begin{lstlisting}
+dump        Dvel all custom 100 dump_vel.lammpstrj id type vx vy vz
+dump_modify Dvel sort id
+\end{lstlisting}
+
+\boxnote{
+\textbf{Think:} dumping too often creates huge files and can slow simulations.
+Dump only as frequently as needed for the timescales you want to resolve.
+}
+
+% =========================================================
+\section{Assignment A: timestep and NVE energy conservation}
+\subsection{Why timestep matters}
+LAMMPS typically uses a symplectic integrator (velocity-Verlet).
+For stable $\Delta t$, NVE conserves energy up to bounded oscillations.
+As $\Delta t$ grows, integration error increases: you may see drift or catastrophic instability. If the timestep is too large, the velocity-Verlet update (which assumes the acceleration is roughly constant over each step, i.e. a locally uniformly accelerated motion) stops being a good approximation because forces/accelerations change significantly within $\Delta t$; the discretized path then deviates from the true trajectory, causing growing integration error and possibly instability.
+
+\subsection{A0. Setup: build diamond Si and minimize}
+Build a diamond Si supercell (suggestion: 512 atoms), set a potential (Tersoff), then minimize.
+
+\textbf{Questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Why minimize before MD? Give one numerical reason and one physical reason.
+\item If you skip minimization, what symptoms might you see in the first ps of MD?
+\end{enumerate}
+
+\subsection{A1. Proper equilibration at 300 K (NVT) then NVE}
+Run NVT at 300 K long enough that observables are stationary (e.g.\ 20 ps),
+then switch to NVE for another 20 ps.
+
+\textbf{Deliverables (plots, NVE segment only):}
+\begin{itemize}[leftmargin=1.2em]
+\item $E_\mathrm{tot}(t)$
+\item $T(t)$
+\item $KE(t)$ and $PE(t)$ on the same plot
+\end{itemize}
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Is $E_\mathrm{tot}$ conserved within fluctuations or drifting?
+\item If $E_\mathrm{tot}$ is flat but $T(t)$ drifts upward, what does that suggest?
+\item Is the KE/PE exchange “symmetric” around stable means, or does it show a trend?
+\end{enumerate}
+
+\subsection{A2. Timestep scan (NVE stability)}
+Repeat A1 but change the timestep in the \textbf{NVE segment only}:
+\[
+\Delta t = 0.5, 1, 2, 5, 10\ \mathrm{fs}.
+\]
+\textbf{Deliverables:} the same plots as A1 for each $\Delta t$.
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Define a “pass/fail” criterion for energy drift (e.g.\ eV/atom/ps).
+What is a reasonable threshold for your system size?
+\item Does the simulation fail by \emph{slow drift} or “\emph{explosion}”?
+Explain the difference and why both can happen.
+\end{enumerate}
+
+\subsection{A3. ``Energy conservation is not enough'' (under-equilibrated NVT)}
+Repeat A1 but intentionally under-equilibrate:
+run NVT only for 100 fs, then switch to NVE.
+
+\textbf{Deliverables:} same plots as A1.
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Compare KE/PE behavior to the properly equilibrated case.
+Do you see anything weird?
+\item What does “equilibrated” actually mean here?
+Is it only about matching the mean temperature?
+\end{enumerate}
+
+\boxnote{
+\textbf{Habit:} validate NVE with \emph{Etot, KE, PE, and T together}.
+A flat Etot alone can hide incomplete equilibration or slow redistribution.
+}
+
+% =========================================================
+\section{Assignment B: NVT (thermostats and temperature)}
+\subsection{B1. NVT at 300/900/1200 K}
+Run NVT at:
+\[
+T = 300,\ 900,\ 1200\ \mathrm{K}.
+\]
+Save a positions trajectory for each case.
+
+\textbf{Deliverables:}
+\begin{itemize}[leftmargin=1.2em]
+\item $T(t)$ and $E_\mathrm{tot}(t)$ during NVT
+\item RDF $g(r)$ at each temperature (Assignment D)
+\end{itemize}
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item How do temperature fluctuations depend on system size? (Try 512 vs 4096 atoms if possible.)
+\item How do you decide that NVT has reached steady state?
+What observable(s) would you monitor?
+\item Why is instantaneous temperature noisy even at equilibrium?
+\item Explain the shape of the RDF.
+\end{enumerate}
+
+\subsection{B2. Thermostat comparison: Nos\'e-Hoover vs Langevin}
+At 300 K, compare:
+\begin{itemize}[leftmargin=1.2em]
+\item Nos\'e-Hoover: \texttt{fix nvt}
+\item Langevin: \texttt{fix langevin} + \texttt{fix nve}
+\end{itemize}
+Try multiple damping values, e.g.\ $T_\mathrm{damp} = 0.01, 0.1, 1$ ps.
+
+\textbf{Deliverables:} $T(t)$ for each case.
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Which thermostat gives a “noisier” signal? Why?
+\item What does too-small $T_\mathrm{damp}$ do to real dynamics (e.g.\ phonons)?
+\item What does too-large $T_\mathrm{damp}$ do to equilibration time?
+\end{enumerate}
+
+% =========================================================
+\section{Assignment C: NPT (pressure/volume fluctuations)}
+Run NPT at 300 K and 0 bar (isotropic), monitor:
+\[
+P(t),\ V(t),\ L_x(t),L_y(t),L_z(t).
+\]
+
+\textbf{Deliverables:}
+\begin{itemize}[leftmargin=1.2em]
+\item plot $V(t)$ and $P(t)$
+\item report mean and std of $V$ and one lattice parameter
+\end{itemize}
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Why do $P$ and $V$ fluctuate even at equilibrium?
+\item Do you see drift or stationary fluctuations? What would drift mean physically?
+\item How does the pressure damping time affect oscillations in $V(t)$?
+\end{enumerate}
+
+% =========================================================
+\section{Assignment D: structure from trajectories (RDF)}
+\subsection{What RDF measures}
+$g(r)$ compares the probability of finding a neighbor at distance $r$ to an ideal gas at the same density.
+Crystals show sharp shells; liquids show broadened peaks and decay to 1.
+
+\subsection{D1. Compute RDF for Si at 300/900/1200 K}
+Use \texttt{rdf\_from\_lammpstrj.py} on each positions dump.
+
+\textbf{Deliverables:}
+\begin{itemize}[leftmargin=1.2em]
+\item plot $g(r)$ for each $T$
+\item plot coordination curve $n(r)$ (also produced by the script)
+\end{itemize}
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item How does temperature affect peak width and peak height?
+\item Do peak positions shift? Explain (thermal expansion, anharmonicity, etc.).
+\item Identify the first minimum of $g(r)$ at 900 K and estimate coordination $n(r_c)$.
+Is it close to 4? Why/why not?
+\end{enumerate}
+
+% =========================================================
+\section{Assignment E: Maxwell-Boltzmann velocity statistics after NVT}
+\subsection{Why this matters}
+In classical equilibrium at temperature $T$, velocities are Maxwell-Boltzmann distributed.
+Each Cartesian component is Gaussian:
+\[
+p(v_x) = \sqrt{\frac{m}{2\pi k_B T}} \exp\!\left(-\frac{m v_x^2}{2k_B T}\right),
+\quad \sigma^2=\frac{k_B T}{m}.
+\]
+The speed $v=\|\mathbf{v}\|$ follows the Maxwell distribution:
+\[
+p(v) = 4\pi \left(\frac{m}{2\pi k_B T}\right)^{3/2} v^2 \exp\!\left(-\frac{m v^2}{2k_B T}\right).
+\]
+
+\subsection{E1. Dump velocities after equilibration}
+After the 300 K NVT reaches steady state, dump velocities for a short segment:
+\begin{lstlisting}
+dump        Dvel all custom 100 dump_vel.lammpstrj id type vx vy vz
+dump_modify Dvel sort id
+run 20000
+undump Dvel
+\end{lstlisting}
+
+\subsection{E2. Histogram and fit (Gaussian and Maxwell)}
+Use \texttt{velocity\_distribution.py} to:
+\begin{itemize}[leftmargin=1.2em]
+\item histogram a component (e.g.\ $v_x$) and overlay the fitted Gaussian
+\item histogram speed $|v|$ and overlay the Maxwell distribution
+\item extract $T$ from the fit and compare to target
+\end{itemize}
+
+\textbf{Deliverables:}
+\begin{itemize}[leftmargin=1.2em]
+\item plot $p(v_x)$ with fit overlay
+\item plot $p(|v|)$ with fit overlay
+\item report $T_\mathrm{fit}$ and compare to the temperature you sampled during your simulation
+\end{itemize}
+
+\textbf{Thinking questions:}
+\begin{enumerate}[leftmargin=1.2em]
+\item Why subtract the mean velocity (center-of-mass drift) before analysis?
+What could produce a nonzero drift?
+\item If $T_\mathrm{fit}$ differs from target, list \emph{three} plausible causes.
+% \item For a multi-component system, how should the Gaussian width of $v_x$ depend on mass?
+% (Write the formula and explain the physical meaning.)
+\item In solids, velocities are correlated in time (phonons). Why can MB still hold for instantaneous component statistics?
+\end{enumerate}
+
+\boxnote{
+\textbf{Core lesson:} at classical equilibrium, velocity statistics are a clean sanity check because they do not depend on the potential energy.
+If MB fails, suspect non-equilibrium, thermostat issues, or poor sampling.
+}
+
+\section{VERY VERY VERY important!!!}
+This tutorial is meant to be used to \textbf{learn} stuff. You should open every input file/lammps data file/python script, read it carefully and critically observe all the instructions to understand what is going on. Using this material as a blackbox is simply wrong: when dealing with systems slightly more complicated than crystalline silicon, it is very likely to fail.
+
+% =========================================================
+\appendix
+\section{Appendix A: minimal LAMMPS templates}
+
+\subsection*{A.1 Build diamond Si + potential + minimize}
+\begin{lstlisting}
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+variable a  equal 5.431
+variable nx equal 4
+variable ny equal 4
+variable nz equal 4
+
+lattice diamond ${a}
+region  box block 0 ${nx} 0 ${ny} 0 ${nz} units lattice
+create_box 1 box
+create_atoms 1 box
+mass 1 28.0855
+
+pair_style tersoff
+pair_coeff * * Si.tersoff Si
+# alternative:
+# pair_style sw
+# pair_coeff * * Si.sw Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+min_style cg
+minimize 1e-10 1e-10 2000 20000
+\end{lstlisting}
+
+\subsection*{A.2 NVT then NVE + clean thermo + dumps}
+\begin{lstlisting}
+variable T     equal 300.0
+variable dt_fs equal 1.0
+timestep ${dt_fs}e-3
+
+velocity all create ${T} 12345 mom yes rot yes dist gaussian
+
+thermo 100
+thermo_style custom step time temp pe ke etotal press vol lx ly lz
+thermo_modify flush yes
+
+variable stepV equal step
+variable timeV equal time
+variable tempV equal temp
+variable peV   equal pe
+variable keV   equal ke
+variable etotV equal etotal
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${peV} ${keV} ${etotV}" file thermo_clean.dat screen no title "# step time(ps) T(K) PE(eV) KE(eV) Etot(eV)"
+
+dump        Dpos all custom 100 dump_pos.lammpstrj id type x y z
+dump_modify Dpos sort id
+
+fix EQ all nvt temp ${T} ${T} 0.1
+run 20000
+unfix EQ
+
+fix PROD all nve
+run 20000
+unfix PROD
+
+undump Dpos
+unfix OUT
+\end{lstlisting}
+
+\subsection*{A.3 NPT isotropic}
+\begin{lstlisting}
+variable T equal 300.0
+variable P equal 0.0
+fix NPT all npt temp ${T} ${T} 0.1 iso ${P} ${P} 1.0
+run 30000
+unfix NPT
+\end{lstlisting}
+
+% =========================================================
+\section{Appendix B: RDF script explained (triclinic PBC + MIC + normalization)}
+
+\subsection*{B.1 What the script reads}
+From each dump frame the script reads:
+\begin{itemize}[leftmargin=1.2em]
+\item number of atoms $N$
+\item simulation box (orthogonal or triclinic with tilt factors)
+\item per-atom: \texttt{id}, \texttt{type}, and positions (\texttt{x y z} or \texttt{xs ys zs})
+\end{itemize}
+
+\subsection*{B.2 Triclinic cell construction}
+If the header contains \texttt{xy xz yz}, then LAMMPS uses:
+\[
+\mathbf{a}=(L_x,0,0),\quad
+\mathbf{b}=(xy,L_y,0),\quad
+\mathbf{c}=(xz,yz,L_z).
+\]
+The script stores a $3\times 3$ matrix $\mathbf{H}$ with rows $\mathbf{a},\mathbf{b},\mathbf{c}$ and its inverse.
+
+\subsection*{B.3 Minimum image convention in general cells}
+Given a displacement $\Delta\mathbf{r}$ (Cartesian), convert to fractional:
+\[
+\Delta\mathbf{s}=\Delta\mathbf{r}\mathbf{H}^{-T}.
+\]
+Wrap to the nearest periodic image:
+\[
+\Delta\mathbf{s}\leftarrow \Delta\mathbf{s}-\mathrm{rint}(\Delta\mathbf{s}),
+\]
+then return to Cartesian:
+\[
+\Delta\mathbf{r}\leftarrow \Delta\mathbf{s}\mathbf{H}.
+\]
+This works for both orthogonal and triclinic PBCs.
+
+\subsection*{B.4 Histogram and normalization}
+For each frame:
+\begin{enumerate}[leftmargin=1.2em]
+\item select species 1 indices (centers) and species 2 indices (neighbors)
+\item compute all MIC distances $r_{ij}$
+\item histogram distances into bins
+\end{enumerate}
+Normalization uses the ideal-gas neighbor count in the spherical shell:
+\[
+\Delta V_k=\frac{4\pi}{3}(r_{k+1}^3-r_k^3),\quad
+g(r_k)=\frac{\mathrm{counts}_k}{n_\mathrm{frames}\,N_1\,\rho_2\,\Delta V_k}.
+\]
+
+\subsection*{B.5 Coordination curve}
+The cumulative coordination is:
+\[
+n(r)=\rho_2\int_0^r 4\pi r'^2 g(r')\,dr'
+\approx \rho_2 \sum_{k:r_k<r} g(r_k)\Delta V_k,
+\]
+useful to estimate coordination at the first minimum of $g(r)$.
+
+\subsection*{B.6 Example run}
+\begin{lstlisting}
+python rdf_from_lammpstrj.py dump_pos.lammpstrj --type1 1 --type2 1 --nbins 200 --plot rdf_1-1.png
+\end{lstlisting}
+
+
+% =========================================================
+\section{Appendix C: Maxwell-Boltzmann velocity script explained}
+The script \texttt{velocity\_distribution.py} reads velocities (\texttt{vx vy vz}) and:
+\begin{enumerate}[leftmargin=1.2em]
+\item selects atoms (by type)
+\item aggregates samples across atoms and frames
+\item removes center-of-mass drift by subtracting the mean velocity vector
+\item builds histograms for one component and for speed
+\item estimates temperature from variance:
+\[
+T=\frac{m\sigma^2}{k_B},
+\]
+and overlays theoretical MB curves (optionally also a user-provided target $T$).
+\end{enumerate}
+\subsection*{C.1 Example run}
+\begin{lstlisting}
+python velocity_distribution.py dump_vel.lammpstrj --type 1 --mass_amu 28.0855 --T_target ${T_K} --plot mb_${T_K}K.png
+\end{lstlisting}
+
+\end{document}

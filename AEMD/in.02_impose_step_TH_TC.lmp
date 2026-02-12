@@ -1,0 +1,54 @@
+# --- Impose step-like temperature profile by thermalizing the two halves ---
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+read_restart    rst.01_eq300.restart
+
+pair_style      tersoff
+pair_coeff      * * potentials/Si.tersoff Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+# ----- user knobs -----
+variable        T0       equal 300.0
+variable        dT       equal 100.0      # try 50, 100, 200 K later
+variable        TH       equal ${T0}+0.5*${dT}
+variable        TC       equal ${T0}-0.5*${dT}
+
+variable        dt_fs    equal 1.0
+variable        Tdamp    equal 0.1        # ps
+variable        tprof_ps equal 50.0       # make this longer if needed
+variable        nprof equal ceil(v_tprof_ps/(v_dt_fs*1.0e-3))
+
+# ----------------------
+
+timestep        ${dt_fs}e-3
+
+# Split along z (box units)
+variable        zmid equal 0.5*lz
+region          HOT  block INF INF INF INF 0.0 ${zmid} units box
+region          COLD block INF INF INF INF ${zmid} INF units box
+group           hot  region HOT
+group           cold region COLD
+group           rest subtract all hot cold
+
+# Safety: rest should be empty (or tiny). If not, your regions overlap / missed atoms.
+print           "Atoms in hot  = $(count(hot))"
+print           "Atoms in cold = $(count(cold))"
+print           "Atoms in rest = $(count(rest))"
+
+reset_timestep  0
+thermo          200
+thermo_style    custom step time temp pe ke etotal
+
+# Two independent thermostats (non-overlapping groups!)
+fix             FH hot  nvt temp ${TH} ${TH} ${Tdamp}
+fix             FC cold nvt temp ${TC} ${TC} ${Tdamp}
+run             ${nprof}
+unfix           FH
+unfix           FC
+
+write_restart   rst.02_step.restart

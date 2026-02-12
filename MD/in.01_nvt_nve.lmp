@@ -1,0 +1,72 @@
+# Smoke test MD: minimize + NVT(300K) + NVE
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+# --- build diamond Si ---
+variable a  equal 5.431
+variable nx equal 4
+variable ny equal 4
+variable nz equal 4
+
+lattice diamond ${a}
+region  box block 0 ${nx} 0 ${ny} 0 ${nz} units lattice
+create_box 1 box
+create_atoms 1 box
+mass 1 28.0855
+
+# --- potential ---
+pair_style tersoff
+pair_coeff * * potentials/Si.tersoff Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+# --- timestep ---
+variable dt_fs equal 1.0
+timestep ${dt_fs}e-3   # fs -> ps (metal units)
+
+# --- minimize ---
+thermo          100
+thermo_style    custom step time temp pe ke etotal press vol lx ly lz
+thermo_modify   flush yes
+
+min_style cg
+minimize 1e-10 1e-10 2000 20000
+
+# --- initialize velocities at target temperature ---
+variable T equal 300.0
+velocity all create ${T} 12345 mom yes rot yes dist gaussian
+
+# --- clean thermo file (no ave/time, just print every N steps) ---
+variable stepV equal step
+variable timeV equal time
+variable tempV equal temp
+variable peV   equal pe
+variable keV   equal ke
+variable etotV equal etotal
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${peV} ${keV} ${etotV}" file thermo_clean_nvt_nve.dat screen no title "# step time(ps) T(K) PE(eV) KE(eV) Etot(eV)"
+
+# --- dumps for analysis ---
+dump        Dpos all custom 100 dump_pos.lammpstrj id type x y z
+dump_modify Dpos sort id
+
+dump        Dvel all custom 100 dump_vel.lammpstrj id type vx vy vz
+dump_modify Dvel sort id
+
+# --- NVT equilibration ---
+fix EQ all nvt temp ${T} ${T} 0.1
+run 5000
+unfix EQ
+
+# --- NVE production ---
+fix PROD all nve
+run 5000
+unfix PROD
+
+undump Dpos
+undump Dvel
+unfix OUT
+
+write_data final_after_nve.data

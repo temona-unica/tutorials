@@ -1,0 +1,75 @@
+# --- NVE run: record energies and ΔT(t) every 100 steps ---
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+read_restart    rst.02_step.restart
+
+pair_style      tersoff
+pair_coeff      * * potentials/Si.tersoff Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+# ----- user knobs -----
+variable        dt_fs      equal 1.0        # try 0.5, 1.0, 2.0 fs
+variable        nve_ps     equal 200.0      # NVE duration in ps
+variable        out_every  equal 100        # output cadence in steps
+# ----------------------
+
+timestep        ${dt_fs}e-3   # fs -> ps (metal units)
+
+# Convert ps to steps
+variable        nsteps equal ceil(v_nve_ps/(v_dt_fs*1.0e-3))
+print           "NVE steps = ${nsteps}  (nve_ps=${nve_ps} ps, dt_fs=${dt_fs} fs)"
+
+# Recreate hot/cold groups (same geometry used in Stage 2)
+variable        zmid equal 0.5*lz
+region          HOT  block INF INF INF INF 0.0 ${zmid} units box
+region          COLD block INF INF INF INF ${zmid} INF units box
+group           hot  region HOT
+group           cold region COLD
+
+# Temperatures of each half
+compute         Th hot  temp
+compute         Tc cold temp
+
+# Convenience variables for Th/Tc/dT
+variable        vTh equal c_Th
+variable        vTc equal c_Tc
+variable        vdT equal v_vTh-v_vTc
+
+# IMPORTANT: make thermo keywords printable by defining variables for them
+variable        vstep  equal step
+variable        vtime  equal time
+variable        vpe    equal pe
+variable        vke    equal ke
+variable        vetot  equal etotal
+variable        vtemp  equal temp
+
+reset_timestep  0
+thermo          200
+thermo_style    custom step time temp c_Th c_Tc v_vdT pe ke etotal
+
+# Write geometry info once (for analysis script)
+variable        natoms equal atoms
+variable        volA3  equal vol
+variable        lzA    equal lz
+print           "# natoms vol_A3 lz_A" file geom.info
+print           "${natoms} ${volA3} ${lzA}" append geom.info
+
+# ---- Plain text outputs (no averaging) ----
+# ΔT output: step time Th Tc dT
+fix FDT all print ${out_every} "${vstep} ${vtime} ${vTh} ${vTc} ${vdT}" file aemd_deltaT.dat screen no title "# step time(ps) Th(K) Tc(K) dT(K)"
+
+# Energy output: step time pe ke etotal temp
+fix FEN all print ${out_every} "${vstep} ${vtime} ${vpe} ${vke} ${vetot} ${vtemp}" file aemd_energy.dat screen no title "# step time(ps) pe(eV) ke(eV) etotal(eV) T(K)"
+
+# NVE run
+fix             NVE all nve
+run             ${nsteps}
+
+unfix           NVE
+unfix           FDT
+unfix           FEN

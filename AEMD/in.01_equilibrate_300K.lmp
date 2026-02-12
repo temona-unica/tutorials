@@ -1,0 +1,35 @@
+# --- NVT equilibration at 300K ---
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+read_restart    rst.00_minimized.restart
+
+pair_style      tersoff
+pair_coeff      * * potentials/Si.tersoff Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+# ----- user knobs -----
+variable        T0     equal 300.0
+variable        dt_fs  equal 1.0          # fs
+variable        Tdamp  equal 0.1          # ps (typical in metal units)
+variable        teq_ps equal 50.0         # try 20, 50, 100 ps as an exercise
+variable        nsteps equal ceil(v_teq_ps/(v_dt_fs*1.0e-3))
+# ----------------------
+
+timestep        ${dt_fs}e-3               # fs -> ps (metal units)
+
+velocity        all create ${T0} 12345 mom yes rot yes dist gaussian
+
+reset_timestep  0
+thermo          200
+thermo_style    custom step time temp pe ke etotal press
+
+fix             EQ all nvt temp ${T0} ${T0} ${Tdamp}
+run             ${nsteps}
+unfix           EQ
+
+write_restart   rst.01_eq300.restart

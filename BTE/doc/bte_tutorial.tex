@@ -1,0 +1,783 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{caption}
+
+% ----------------- Styling -----------------
+\definecolor{TemonaBlue}{HTML}{0B3D4A}
+\definecolor{LightBox}{HTML}{F2F6F8}
+\definecolor{CodeBG}{HTML}{F2F2F2}
+\definecolor{GridGray}{HTML}{B6C2CC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=TemonaBlue,
+  urlcolor=TemonaBlue,
+  citecolor=TemonaBlue
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{TemonaBlue}{\textbf{Lattice Dynamics + BTE tutorial with $\kappa$ALDo}}}
+\rhead{\textcolor{TemonaBlue}{\thepage}}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{TemonaBlue}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\lstdefinestyle{kALDo}{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{GridGray},
+  frameround=ffff,
+  breaklines=true,
+  tabsize=2,
+  showstringspaces=false
+}
+\lstset{style=kALDo}
+
+\newcommand{\boxnote}[1]{%
+  \vspace{0.3em}
+  \noindent
+  \colorbox{LightBox}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}%
+  }
+  \vspace{0.6em}
+}
+
+% ----------------- Document -----------------
+\title{\textcolor{TemonaBlue}{\Huge Lattice Dynamics + Phonon BTE with $\kappa$ALDo}\\[0.3em]
+\Large Hands-on tutorial for phonons, lifetimes, mean free paths, and thermal conductivity}
+\author{Riccardo Dettori}
+\date{}
+
+\begin{document}
+\maketitle
+
+\noindent
+
+
+\boxnote{
+\textbf{Benchmark system:} crystalline silicon (diamond) with the \textbf{SW} potential (\texttt{Si.sw}).\\[0.2em]
+\textbf{Goal:} compute phonon dispersion, vibrational density of states (DOS), specific heat, phonon lifetimes and mean free paths, and lattice thermal conductivity at 300 K using \textbf{$\kappa$ALDo} + \textbf{LAMMPS PHONON package}.\\[0.2em]
+\textbf{Prerequisite (non-negotiable):} This tutorial requires a LAMMPS build with the \textbf{PHONON} package.
+We will use \texttt{dynamical\_matrix} and \texttt{third\_order}.\\[0.2em]
+\textbf{FUNDAMENTAL:} Always refer to the official manuals:
+\begin{itemize}[leftmargin=1.2em]
+\item LAMMPS \texttt{dynamical\_matrix} and \texttt{third\_order} documentation \url{https://docs.lammps.org/dynamical_matrix.html}, \url{https://docs.lammps.org/third_order.html}
+\item $\kappa$ALDo documentation (theory + API) \url{https://nanotheorygroup.github.io/$\kappa$ALDo/index.html}.
+\end{itemize}
+\textbf{PS:} an excellent but not so-easy to digest book regarding the theory here considered is The Physics of Phonons, by G.P Srivastava \url{https://doi.org/10.1201/9780203736241}.
+}
+
+\tableofcontents
+
+% ==========================================================
+\section{Concepts}
+
+While in Molecular Dynamics (MD) we work in real space and follow atomic trajectories, when performing \textbf{lattice dynamics} calculations, we consider the lattice collective vibrations whose quanta are \textbf{phonons}. If a structure is at (or extremely close to) a local minimum of the potential energy, then for small displacements the forces are approximately linear in the displacements. This is the \textbf{harmonic approximation}.
+The coefficients of this linear relationship are the \textbf{second-order interatomic force constants} (IFCs).
+From the harmonic IFCs we can build the \textbf{dynamical matrix}, and its eigenmodes are \textbf{phonons}.
+
+To go from "harmonic phonons" to \textbf{phonon lifetimes} and \textbf{thermal conductivity}, \textbf{anharmonicity} is required. The simplest and most important anharmonic ingredient are the \textbf{third-order IFCs}, which control three-phonon scattering,
+leading to \textbf{finite lifetimes} $\tau$ and \textbf{mean free paths} $\lambda \sim |\mathbf{v}_g|\tau$ (with $\mathbf{v}_g$ being the phonons group velocities). Finally, thermal conductivity is computed by solving the \textbf{Boltzmann Transport Equation (BTE)}.
+
+\boxnote{
+\textbf{Think:} In MD you can often run even if your structure has residual stress.\\
+In lattice dynamics, what is the danger of computing ``second/third derivatives'' (IFCs) around a structure that is \emph{not} truly at equilibrium?
+}
+
+% ==========================================================
+\section{Learning objectives}
+
+By the end of this tutorial you should be able to:
+\begin{itemize}[leftmargin=1.2em]
+\item Explain what second-order and third-order IFCs represent physically.
+\item Build the dynamical matrix from frozen-phonon finite differences and interpret its eigenvalues/eigenvectors as phonons.
+\item Compute and interpret dispersion curves and vibrational DOS.
+\item Compute and interpret specific heat (classical vs quantum).
+\item Explain why third-order IFCs control phonon lifetimes and mean free paths.
+\item Compute lattice thermal conductivity $\boldsymbol{\kappa}$ using $\kappa$ALDo (RTA and self-consistent BTE).
+\item Perform convergence studies: supercell size, $k$-mesh, and displacement amplitude.
+\end{itemize}
+
+% ==========================================================
+\section{Workflow map}
+
+\begin{center}
+\begin{tabular}{@{}p{0.23\linewidth}p{0.73\linewidth}@{}}
+\toprule
+\textbf{Stage 0} & Prepare and relax the Si unit cell (LAMMPS). \\
+\textbf{Stage 1} & Build a supercell and compute \textbf{harmonic IFCs} (LAMMPS \texttt{dynamical\_matrix}). \\
+\textbf{Stage 2} & Compute \textbf{third-order IFCs} (LAMMPS \texttt{third\_order}). \\
+\textbf{Stage 3} & $\kappa$ALDo: dispersion, DOS, $C_v$; lifetimes/MFP; thermal conductivity (RTA vs SC BTE). \\
+\textbf{Stage 4} & Convergence and validation. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\boxnote{
+\textbf{Big picture:} LAMMPS produces the force constants (\texttt{Dyn.form}, \texttt{THIRD}). $\kappa$ALDo consumes them and produces phonons and transport.
+}
+
+% ==========================================================
+\section{What you need}
+
+\subsection{Software}
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{LAMMPS} compiled with the \textbf{PHONON} package.
+\item Python packages: \texttt{$\kappa$ALDo}, \texttt{ase}, \texttt{numpy}, \texttt{matplotlib}.
+\end{itemize}
+
+\subsection{Input files}
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{si.lmp}: Si diamond structure in LAMMPS \texttt{atomic} data format.
+\item \texttt{potentials/Si.sw}: SW parameter file.
+\item \texttt{in.00\_relax\_and\_ifcs.lmp}: LAMMPS script to relax and compute IFCs.
+\item \texttt{run\_$\kappa$ALDo.py} and \texttt{plot\_$\kappa$ALDo.py}: Python scripts.
+\end{itemize}
+
+\subsection{Recommended folder structure}
+\begin{lstlisting}
+kALDo_Si_SW/
+  potentials/
+    Si.sw
+  si.lmp
+  in.00_relax_and_ifcs.lmp
+  run_$\kappa$ALDo.py
+  plot_$\kappa$ALDo.py
+\end{lstlisting}
+
+\boxnote{
+\textbf{Consistency rule:} the supercell size used in LAMMPS for \texttt{dynamical\_matrix}/\texttt{third\_order}
+must match the \texttt{supercell} passed to $\kappa$ALDo.
+}
+
+% ==========================================================
+\section{Theory essentials}
+
+\subsection{Second-order IFCs and dynamical matrix}
+For small displacements $\{u_{i\alpha}\}$ around equilibrium,
+\[
+U \approx U_0 + \frac{1}{2}\sum_{i\alpha, j\beta} \Phi^{\alpha\beta}_{ij} u_{i\alpha} u_{j\beta},
+\quad
+\Phi^{\alpha\beta}_{ij}=\frac{\partial^2U}{\partial x_{i\alpha}\partial x_{j\beta}}.
+\]
+The dynamical matrix $D(\mathbf{q})$ is built from $\Phi$ and the masses; its eigenproblem gives
+phonon frequencies $\omega_s(\mathbf{q})$ and eigenvectors (polarizations).
+
+\boxnote{
+\textbf{Think:} why do you expect three zero-frequency modes at $\Gamma$ in a perfect bulk crystal? What breaks this in practice?
+}
+
+\subsection{Third-order IFCs, lifetimes, and mean free paths}
+Third-order IFCs quantify anharmonicity:
+\[
+\Phi^{\alpha\beta\gamma}_{ijk} = \frac{\partial^3 U}{\partial x_{i\alpha}\partial x_{j\beta}\partial x_{k\gamma}}.
+\]
+They control three-phonon scattering $\Rightarrow$ finite lifetimes $\tau$ and mean free paths $\lambda \sim |\mathbf{v}_g|\tau$.
+
+\subsection{Thermal conductivity from BTE}
+A common RTA expression is
+\[
+\kappa_{\alpha\beta} = \frac{1}{N_q V}\sum_{\mu} c_\mu v_{\mu\alpha}\tau_\mu v_{\mu\beta},
+\]
+where $\mu=(\mathbf{q},s)$ labels the phonon mode.
+
+% ==========================================================
+\section{Stage 0--2 in LAMMPS: relax + compute IFCs}
+
+\subsection{LAMMPS input: \texttt{in.00\_relax\_and\_ifcs.lmp}}
+Other codes requires to produce the displaced configurations according to the crystalline simmetry of the investigated system and to run them separately dumping the atomic forces. Lucky us, $\kappa$ALDo can read the IFCs as produced by this fix in the \textbf{PHONON} package.\\
+\boxnote{
+\textbf{Check} the finite-difference displacement amplitudes:
+\texttt{gamma2} (harmonic) and \texttt{gamma3} (third order).\\ Since we are working with finite differences, if the displacement is tiny the force difference becomes very small. But your computed forces are never exact, they will be affected by numerical uncertainties (finite precision arithmetic, neighbor list / cutoff discontinuities, etc.). Instead, if the displacement is not small enough, we are breaking the \textit{near the equilibrium} concept and invoking higher order terms in the potential energy expansion (that is why for third-order IFCs usually we perform larger displacements).
+}
+
+\begin{lstlisting}
+# -------------------------
+# in.00_relax_and_ifcs.lmp
+# -------------------------
+units		metal
+processors	* * *
+boundary	p p p
+atom_style	atomic
+atom_modify	map yes
+read_data	si.lmp
+pair_style	sw
+pair_coeff	* * potentials/Si.sw Si
+mass		1 28.085
+
+thermo_style custom step cella cellb cellc
+
+variable        natoms equal count(all)
+
+# ( A ) Relax UNIT CELL ( positions + cell )
+min_style       cg
+fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
+minimize        1.0e-30 1.0e-30 1000000 1000000
+unfix           MIN
+
+write_data      si_relaxed.lmp
+
+# Build supercell
+replicate       3 3 3
+
+# ( B ) Relax SUPERCELL again ( highly recommended )
+min_style       cg
+fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
+minimize        1.0e-30 1.0e-30 1000000 1000000
+unfix           MIN
+write_data      si_supercell.lmp
+
+# Group for PHONON package commands
+group 		core id 1:${natoms}
+
+# Finite difference displacements ( Angstrom )
+variable gamma2 equal 1.0 e -2
+variable gamma3 equal 4.0 e -2
+
+print " calculating dynamical matrix ( harmonic IFCs ) "
+dynamical_matrix core eskm ${gamma2} file Dyn.form binary no fold yes
+
+print " calculating third order IFCs "
+third_order core eskm ${gamma3} file THIRD binary no fold yes
+\end{lstlisting}
+
+\subsection{Run LAMMPS}
+\begin{lstlisting}
+mpirun -np 8 /path/to/lmp -in in.00_relax_and_ifcs.lmp
+\end{lstlisting}
+
+\boxnote{
+\textbf{What you should see:} after the run you must have \texttt{si\_relaxed.lmp}, \texttt{si\_supercell.lmp},
+\texttt{Dyn.form}, and \texttt{THIRD} in the working directory.
+}
+
+% ==========================================================
+\section{Stage 3 with $\kappa$ALDo}
+
+This section is written as ``guided reading'': every code snippet is preceded by (i) an explanation of its purpose, (ii) what it reads, and (iii) what it produces.
+
+\subsection{Script 1: \texttt{run\_$\kappa$ALDo.py}}
+
+\boxnote{
+\textbf{Goal of \texttt{run\_$\kappa$ALDo.py}:}
+\begin{itemize}[leftmargin=1.2em]
+\item Build a $\kappa$ALDo \texttt{Phonons} object from LAMMPS IFC files.
+\item Compute dispersion and DOS for interpretation.
+\item Compute thermal conductivity $\kappa$ (RTA and self-consistent).
+\end{itemize}
+\textbf{Inputs:} \texttt{si\_relaxed.lmp}, \texttt{Dyn.form}, \texttt{THIRD}. \quad
+\textbf{Outputs:} folders \texttt{dynmat/} and \texttt{plots/} + printed $\kappa$ matrices.
+}
+
+% ----------------------------
+\subsubsection{Read the geometry (unit cell) with ASE}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item $\kappa$ALDo needs the \emph{unit cell} (cell vectors + basis atom positions).
+\item We read it from a LAMMPS data file using ASE.
+\item We map LAMMPS atom ``type'' to chemical identity using atomic numbers (\texttt{Z\_of\_type}).
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item Wrong \texttt{style} or \texttt{units} $\Rightarrow$ wrong positions/cell.
+\item Wrong \texttt{Z\_of\_type} $\Rightarrow$ $\kappa$ALDo still runs, but masses/labels may be inconsistent.
+\end{itemize}
+
+\begin{lstlisting}
+from ase.io import lammpsdata, write
+import numpy as np
+import warnings
+warnings.filterwarnings("ignore")
+
+atoms = lammpsdata.read_lammps_data(
+    'si_relaxed.lmp',
+    Z_of_type={1: 14},   # LAMMPS type 1 -> Si (Z=14)
+    sort_by_id='True',
+    units='metal',
+    style='atomic'
+)
+\end{lstlisting}
+
+\boxnote{
+\textbf{Quick sanity check:} print \texttt{atoms.get\_cell()} and \texttt{len(atoms)}.
+Do they match your expectation for a Si primitive/conventional cell?
+}
+
+% ----------------------------
+\subsubsection{Declare the supercell used in frozen phonons}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item In LAMMPS you computed IFCs using a supercell created by \texttt{replicate}.
+\item $\kappa$ALDo must be told the same replication factors, because the IFC file encodes interactions assuming that supercell.
+\item We also write an \texttt{extxyz} file of the replicated structure for visual inspection (optional but strongly recommended).
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item If \texttt{nrep} in Python differs from LAMMPS, you are mixing geometry and IFC metadata: the script won't run because $\kappa$ALDo won't like it.
+\end{itemize}
+
+\begin{lstlisting}
+nrep = 3
+supercell = np.array([nrep, nrep, nrep])
+
+# Optional visualization file
+write('replicated_atoms.xyz', format='extxyz', images=atoms.copy().repeat(supercell))
+
+print('Supercell dimension is:', supercell)
+\end{lstlisting}
+
+% \boxnote{
+% \textbf{Think:} why does supercell size affect \emph{anharmonic} properties (lifetimes) even more strongly than harmonic dispersion?
+% }
+
+% ----------------------------
+\subsubsection{Load harmonic and third-order IFCs produced by LAMMPS}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{ForceConstants.from\_folder(...)} scans the folder for LAMMPS-format IFC outputs.
+\item It reads \texttt{Dyn.form} (2nd order). If available, it also reads \texttt{THIRD} (3rd order).
+\item The object \texttt{forceconstants} is the bridge between the real-space IFC tensors and $\kappa$ALDo phonon machinery.
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item Missing \texttt{THIRD} $\Rightarrow$ you can still compute dispersion/DOS/$C_v$, but not lifetimes/$\kappa$ from 3-phonon scattering.
+\item Wrong working directory $\Rightarrow$ ``file not found'' or silent use of wrong IFC files.
+\end{itemize}
+
+\begin{lstlisting}
+from kALDo.forceconstants import ForceConstants
+
+forceconstants = ForceConstants.from_folder(
+    folder='.',
+    supercell=supercell,
+    format='lammps'
+)
+\end{lstlisting}
+
+\boxnote{
+\textbf{Sanity check:} right after this, try printing a summary if available (or check that the object is created without warnings).
+If loading is instantaneous and suspiciously silent, verify you are in the folder containing \texttt{Dyn.form} and \texttt{THIRD}.
+}
+
+% ----------------------------
+\subsubsection{Choose a $k$-mesh and thermodynamic settings}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item DOS and $\kappa$ require Brillouin-zone sums/integrals, approximated with a discrete $k$-mesh.
+\item We also decide whether we treat populations classically or quantum-mechanically.
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item Too coarse mesh $\Rightarrow$ DOS/transport not converged.
+\item Mixing ``quantum'' vs ``classic'' between runs changes output folder names (paths in \texttt{plot\_$\kappa$ALDo.py} must match).
+\end{itemize}
+
+\begin{lstlisting}
+kx = 3; ky = 3; kz = 3
+kpts = [kx, ky, kz]
+
+temperature = 300
+is_classic = False  # False: quantum (Bose-Einstein); True: classical
+k_label = f"{kx}_{ky}_{kz}"
+\end{lstlisting}
+
+\boxnote{
+\textbf{Exercise for later:} run with $k=3,5,7,10$ (keeping everything else fixed).
+How does $\kappa$ change? At which $k$ does it stabilize?
+}
+
+% ----------------------------
+\subsubsection{Build the \texttt{Phonons} object }
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item $\kappa$ALDo constructs the dynamical matrix $D(\mathbf{q})$ for each $\mathbf{q}$ on the mesh.
+\item It diagonalizes $D(\mathbf{q})$ to obtain phonon frequencies $\omega(\mathbf{q},s)$ and eigenvectors.
+\item If third-order IFCs exist, it also prepares quantities needed for three-phonon scattering (for lifetimes and $\kappa$).
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item If your LAMMPS minimization was poor, you may see unstable/imaginary modes (numerical pathologies, not ``new physics'').
+\end{itemize}
+
+\begin{lstlisting}
+from kALDo.phonons import Phonons
+
+phonons = Phonons(
+    forceconstants=forceconstants,
+    kpts=kpts,
+    is_classic=is_classic,
+    temperature=temperature,
+    folder='dynmat',
+    storage='numpy'
+)
+\end{lstlisting}
+
+\boxnote{
+\textbf{Think:} if three acoustic modes at $\Gamma$ are not near zero, what is the \emph{first} thing you should re-check in the LAMMPS stage?
+}
+
+% ----------------------------
+\subsubsection{Compute dispersion along a high-symmetry path and compute the DOS}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item A \textbf{band path} is chosen for visualization/interpretation (not for integration accuracy).
+\item $\kappa$ALDo produces dispersion data and also a DOS with a small broadening (bandwidth).
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item Confusing the band path with the $k$-mesh: the path does \emph{not} control convergence of DOS/$\kappa$.
+\item Too large DOS broadening can smear features; too small can make DOS noisy.
+\end{itemize}
+
+\begin{lstlisting}
+import kALDo.controllers.plotter as plotter
+
+kpath = atoms.cell.bandpath(
+    path='GXUGL',
+    npoints=200,
+    special_points={
+        'G':[0,0,0], 'X':[0.5,0,0.5], 'K':[0.375,0.375,0.375],
+        'U':[0.625,0.25,0.625], 'L':[0.5,0.5,0.5]
+    }
+)
+
+plotter.plot_dispersion(
+    phonons,
+    with_velocity=True,
+    is_showing=False,
+    manually_defined_path=kpath
+)
+
+plotter.plot_dos(
+    phonons,
+    p_atoms=None,
+    bandwidth=0.1,
+    n_points=200,
+    filename='dos',
+    is_showing=False
+)
+\end{lstlisting}
+
+\boxnote{
+\textbf{Question:} how many and what type of branches do you expect for Si in the primitive cell and why?
+}
+
+% ----------------------------
+\subsubsection{Compute $\kappa$: RTA and self-consistent BTE}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{RTA:} assumes each mode relaxes independently with its own lifetime.
+\item \textbf{SC:} iteratively solves the linearized BTE including mode coupling (often improves crystalline results).
+\item The code prints the full $3\times3$ conductivity matrix and its average diagonal value.
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item SC not converged $\Rightarrow$ increase iterations and/or refine $k$-mesh.
+\item If \texttt{THIRD} is missing, this stage WON'T run.
+\end{itemize}
+
+\begin{lstlisting}
+from kALDo.conductivity import Conductivity
+import numpy as np
+
+rta_cond_matrix = Conductivity(phonons=phonons, method='rta').conductivity.sum(axis=0)
+print('RTA kappa (W/mK):', np.mean(np.diag(rta_cond_matrix)))
+print(rta_cond_matrix)
+
+sc_cond_matrix = Conductivity(phonons=phonons, method='sc', n_iterations=20).conductivity.sum(axis=0)
+print('SC kappa (W/mK):', np.mean(np.diag(sc_cond_matrix)))
+print(sc_cond_matrix)
+\end{lstlisting}
+
+\boxnote{
+\textbf{Exercise:} increase \texttt{n\_iterations} from 10 to 40 for SC. Does the SC $\kappa$ settle?
+If not, which parameter should you change next: iterations or $k$-mesh?
+}
+
+\subsubsection{Run the script}
+\begin{lstlisting}
+python run_kALDo.py
+\end{lstlisting}
+
+% ==========================================================
+\subsection{Script 2: \texttt{plot\_$\kappa$ALDo.py}}
+
+\boxnote{
+\textbf{Goal of \texttt{plot\_$\kappa$ALDo.py}:} turn $\kappa$ALDo arrays/files into diagnostic plots that answer:
+\begin{itemize}[leftmargin=1.2em]
+\item Which modes dominate $C_v$?
+\item Which modes scatter strongly (linewidth / phase space)?
+\item What are lifetimes and mean free paths?
+\item Is $\kappa$ dominated by long-MFP or short-MFP modes?
+\end{itemize}
+\textbf{Inputs:} folders created by \texttt{run\_kALDo.py} (e.g.\ \texttt{dynmat/<k\_label>/...} and \texttt{plots/<k\_label>/...}).\\
+\textbf{Outputs:} figures (your plotting code decides filenames) + printed $\kappa$ consistency checks.
+}
+
+% ----------------------------
+\subsubsection{Helper: cumulative conductivity curve}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item You provide an ``observable'' per mode (frequency or MFP).
+\item You sort the modes by that observable.
+\item You cumulatively sum their contributions to $\kappa$.
+\end{itemize}
+
+\textbf{Why is it useful?}
+Cumulative $\kappa$ answers ``how much of $\kappa$ is carried by modes below this frequency / below this MFP?''
+This is the cleanest way to identify dominant transport length scales.
+
+\begin{lstlisting}
+import numpy as np
+
+def cumulative_cond_cal(observables, kappa_tensor, prefactor=1/3):
+    # Per-mode scalar kappa (1/3 trace of the 3x3 tensor)
+    kappa = np.einsum('maa->m', prefactor * kappa_tensor)
+
+    idx = np.argsort(observables)
+    cumulative_kappa = np.cumsum(kappa[idx])
+    return observables[idx], cumulative_kappa
+\end{lstlisting}
+
+\boxnote{
+\textbf{Think:} if you build cumulative $\kappa(\lambda)$, what does it mean physically that the curve saturates only at very large $\lambda$?
+}
+
+% ----------------------------
+\subsubsection{Reload geometry + force constants + phonon object}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item We reconstruct the same \texttt{Phonons} object so we can access arrays like \texttt{frequency}, \texttt{heat\_capacity}, \texttt{bandwidth}.
+\item We keep the same \texttt{nrep} and $k$-mesh to ensure we point to the same cached output folders.
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item If \texttt{nrep} or $k$-mesh differ from the previous run, your file paths will not match and you will mix datasets.
+\end{itemize}
+
+\begin{lstlisting}
+from ase.io import lammpsdata
+from kALDo.forceconstants import ForceConstants
+from kALDo.phonons import Phonons
+
+atoms = lammpsdata.read_lammps_data(
+    'si_relaxed.lmp',
+    Z_of_type={1: 14},
+    sort_by_id='True',
+    units='metal',
+    style='atomic'
+)
+
+nrep = 3
+supercell = np.array([nrep, nrep, nrep])
+forceconstants = ForceConstants.from_folder(folder='.', supercell=supercell, format='lammps')
+
+kx = 3; ky = 3; kz = 3
+k_label = f"{kx}_{ky}_{kz}"
+phonons = Phonons(forceconstants=forceconstants, kpts=[kx,ky,kz],
+                  is_classic=False, temperature=300, folder='dynmat', storage='numpy')
+\end{lstlisting}
+
+% ----------------------------
+\subsubsection{Extract per-mode observables}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item $\kappa$ALDo stores many quantities as arrays indexed by $(\mathbf{q},s)$.
+\item \texttt{flatten(order='C')} converts them into 1D arrays over ``all modes'', which is convenient for scatter plots and histograms.
+\end{itemize}
+
+\textbf{What do these observables mean?}
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{frequency}: $\omega$ (in THz).
+\item \texttt{heat\_capacity}: modal contribution $c_\mu$ at the chosen temperature.
+\item \texttt{bandwidth}: related to scattering rate (larger bandwidth $\Rightarrow$ shorter lifetime).
+\item \texttt{phase\_space}: how many allowed three-phonon processes exist for that mode (qualitatively).
+\item \texttt{participation\_ratio}: measure of mode delocalization (useful in disordered systems).
+\end{itemize}
+
+\begin{lstlisting}
+frequency     = phonons.frequency.flatten(order='C')
+heat_capacity = phonons.heat_capacity.flatten(order='C')
+bandwidth     = phonons.bandwidth.flatten(order='C')
+phase_space   = phonons.phase_space.flatten(order='C')
+pr            = phonons.participation_ratio.flatten(order='C')
+\end{lstlisting}
+
+\boxnote{
+\textbf{Think:} in a perfect crystal most modes are delocalized.
+What trend do you expect for participation ratio compared to an amorphous solid?
+}
+
+% ----------------------------
+\subsubsection{Compute lifetimes and mean free paths}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item We load a bandwidth/scattering-rate file that $\kappa$ALDo wrote to disk.
+\item We take its inverse as a proxy for lifetime ($\tau \sim 1/\Gamma$).
+\item We load the three Cartesian components of mean free path and compute its magnitude.
+\end{itemize}
+
+\textbf{What can go wrong?}
+\begin{itemize}[leftmargin=1.2em]
+\item Units: bandwidth and lifetime units depend on how $\kappa$ALDo writes them. Always check by printing min/max values and comparing to expected orders of magnitude.
+\item Paths: folder name changes if you run classical statistics.
+\end{itemize}
+
+\begin{lstlisting}
+scattering_rate = np.load('dynmat/'+k_label+'/300/quantum/bandwidth.npy', allow_pickle=True)
+
+life_time = scattering_rate ** (-1)
+
+mfp = []
+for i in range(3):
+    mfp.append(np.loadtxt('dynmat/'+k_label+'/300/quantum/rta/mean_free_path_'+str(i)+'.dat'))
+
+mfp = np.array(mfp).T
+mfp_norm = np.linalg.norm(mfp.reshape(-1,3), axis=1) / 10.0  # example conversion angstrom -> nm
+\end{lstlisting}
+
+\boxnote{
+\textbf{Sanity check:} plot a histogram of \texttt{life\_time} and \texttt{mfp\_norm}.
+If you see negative or absurd values, your unit/format assumptions are likely wrong.
+}
+
+% ----------------------------
+\subsubsection{Per-mode $\kappa$ tensor}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item $\kappa$ALDo writes per-mode conductivity components \texttt{conductivity\_i\_j.dat}.
+\item We load them and assemble the per-mode $3\times 3$ tensor.
+\item Summing over modes yields the bulk tensor. This should match what \texttt{run\_$\kappa$ALDo.py} printed (same method, same settings).
+\end{itemize}
+
+\textbf{Why do we do this?}
+Because it is a powerful consistency check: if your reconstruction disagrees, you likely mixed paths, labels, or statistics folders.
+
+\begin{lstlisting}
+group_velocity = np.load('dynmat/'+k_label+'/velocity.npy')
+vg_norm = np.linalg.norm(group_velocity.reshape(-1,3), axis=1) / 10.0
+
+kappa_tensor = np.zeros([mfp.shape[0], 3, 3])
+for i in range(3):
+    for j in range(3):
+        kappa_tensor[:, i, j] = np.loadtxt(
+            'dynmat/'+k_label+'/300/quantum/rta/conductivity_' + str(i) + '_' + str(j) + '.dat'
+        )
+
+kappa_matrix = kappa_tensor.sum(axis=0)
+print("Bulk kappa (W/mK):", np.mean(np.diag(kappa_matrix)))
+print(kappa_matrix)
+\end{lstlisting}
+
+% ----------------------------
+\subsubsection{Cumulative $\kappa$}
+
+\textbf{What is happening here?}
+\begin{itemize}[leftmargin=1.2em]
+\item We build cumulative $\kappa$ vs frequency: ``which frequencies carry heat?''
+\item We build cumulative $\kappa$ vs MFP: ``which length scales carry heat?''
+\end{itemize}
+
+\textbf{How do you interpret it?}
+If $\kappa(\lambda)$ saturates only at large MFP, thermal transport is dominated by long-MFP phonons (important for size effects in MD and nanostructuring).
+
+\begin{lstlisting}
+freq_sorted, kappa_cum_wrt_freq = cumulative_cond_cal(frequency, kappa_tensor)
+mfp_sorted,  kappa_cum_wrt_mfp  = cumulative_cond_cal(mfp_norm,  kappa_tensor)
+\end{lstlisting}
+
+\subsubsection{Run the script}
+\begin{lstlisting}
+python plot_kALDo.py
+\end{lstlisting}
+
+% ==========================================================
+\section{Assignments and convergence studies}
+
+\subsection{Convergence matrix}
+\begin{center}
+\begin{tabular}{@{}p{0.26\linewidth}p{0.36\linewidth}p{0.30\linewidth}@{}}
+\toprule
+\textbf{Study} & \textbf{What you change} & \textbf{What you report} \\
+\midrule
+A. Supercell size & $nrep = 1,2,3,4$ & Dispersion + DOS + $\kappa$ vs $nrep$ \\
+B. $k$-mesh & $k=3,5,7,10$ & $\kappa$ vs $k$; compare RTA vs SC \\
+C. FD amplitude & $\gamma_2$ value & Stability of dispersion curves \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Questions for your report}
+\begin{enumerate}[leftmargin=1.2em]
+\item Why is ``fully minimizing'' (forces and stress) more critical for lattice dynamics than for typical finite-$T$ MD?
+\item What do dynamical matrix eigenvectors represent physically?
+\item Why does supercell size affect frozen-phonon IFCs?
+\item Which modes dominate $\kappa$: low-frequency long-MFP or higher-frequency modes? Justify using cumulative $\kappa(\lambda)$.
+\item Compare RTA and SC $\kappa$. Which is larger and why might that happen?
+\end{enumerate}
+
+% ==========================================================
+\section{Troubleshooting guide}
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{Imaginary/negative frequencies:} check relaxation quality, stress, and supercell/IFC consistency.
+\item \textbf{Acoustic modes not near zero at $\Gamma$:} minimization not tight enough or numerical noise (try different $\gamma_2$).
+\item \textbf{$\kappa$ unstable vs $k$-mesh:} refine $k$.
+\item \textbf{Missing files:} verify folder paths (temperature, quantum/classic, method rta/sc).
+\end{itemize}
+
+\section{VERY VERY IMPORTANT!!!}
+
+Silicon with a standard Stillinger-Weber potential is a widely benchmarked system. Do not expect ``exotic'' behavior. Your primary goal is \textbf{method literacy}:
+\begin{itemize}[leftmargin=1.2em]
+\item learn how to diagnose numerical and physical pathologies (bad minimization, insufficient supercell, unconverged $k$-mesh),
+\item learn what each ingredient ($C_v$, $v_g$, $\tau$) contributes to $\kappa$,
+\item learn to do convergence studies before any ``production'' calculation on a new material / new force field.
+\end{itemize}
+
+\boxnote{
+\textbf{Reality check:} if your dispersion shows many imaginary modes, the correct first reaction is not ``Silicon is unstable''. The correct first reaction is ``my structure/IFCs are wrong''. Prove the opposite with careful checks.
+}
+
+\appendix
+\section{Checklist of required output files}
+\begin{itemize}[leftmargin=1.2em]
+\item From LAMMPS: \texttt{si\_relaxed.lmp}, \texttt{Dyn.form}, \texttt{THIRD}.
+\item From $\kappa$ALDo: \texttt{dynmat/} and \texttt{plots/} directories.
+\end{itemize}
+
+\end{document}

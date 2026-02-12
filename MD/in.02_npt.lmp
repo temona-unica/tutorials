@@ -1,0 +1,43 @@
+# Smoke test MD: start from previous data + short NPT
+units           metal
+dimension       3
+boundary        p p p
+atom_style      atomic
+
+read_data       final_after_nve.data
+
+pair_style tersoff
+pair_coeff * * potentials/Si.tersoff Si
+
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+
+variable dt_fs equal 1.0
+timestep ${dt_fs}e-3
+
+thermo          100
+thermo_style    custom step time temp pe ke etotal press vol lx ly lz
+thermo_modify   flush yes
+
+# clean thermo for NPT
+variable stepV equal step
+variable timeV equal time
+variable tempV equal temp
+variable peV   equal pe
+variable keV   equal ke
+variable etotV equal etotal
+variable pressV equal press
+variable volV equal vol
+
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${pressV} ${volV} ${etotV}" file thermo_clean_npt.dat screen no title "# step time(ps) T(K) P(bar) V(A^3) Etot(eV)"
+
+variable T equal 300.0
+variable P equal 0.0
+
+# isotropic NPT (short)
+fix NPT all npt temp ${T} ${T} 0.1 iso ${P} ${P} 1.0
+run 5000
+unfix NPT
+
+unfix OUT
+write_data final_after_npt.data

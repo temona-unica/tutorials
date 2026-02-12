@@ -1,0 +1,407 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{caption}
+
+% ----------------- Styling -----------------
+\definecolor{TemonaBlue}{HTML}{0B3D4A}
+\definecolor{LightBox}{HTML}{F2F6F8}
+\definecolor{CodeBG}{HTML}{F2F2F2}
+\definecolor{GridGray}{HTML}{B6C2CC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=TemonaBlue,
+  urlcolor=TemonaBlue,
+  citecolor=TemonaBlue
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{TemonaBlue}{\textbf{AEMD Tutorial}}}
+\rhead{\textcolor{TemonaBlue}{\thepage}}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{TemonaBlue}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\lstdefinestyle{aemd}{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{GridGray},
+  frameround=ffff,
+  breaklines=true,
+  tabsize=2,
+  showstringspaces=false
+}
+\lstset{style=aemd}
+
+\newcommand{\boxnote}[1]{%
+  \vspace{0.3em}
+  \noindent
+  \colorbox{LightBox}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}%
+  }
+  \vspace{0.6em}
+}
+
+% ----------------- Document -----------------
+\title{\textcolor{TemonaBlue}{\Huge Approach-to-Equilibrium Molecular Dynamics (AEMD)}\\[0.3em]
+\Large Hands-on tutorial for thermal transport in solids}
+\author{Riccardo Dettori}
+\date{}
+
+\begin{document}
+\maketitle
+
+\boxnote{
+\textbf{Benchmark system:} crystalline silicon (diamond) with the Tersoff interatomic potential.\\[0.4em]
+\textbf{Goal:} compute the lattice thermal conductivity at 300 K and understand how results depend on numerical stability, thermalization quality, cross-section, initial temperature offset, and system length.\\[0.4em]
+\textbf{What you should deliver:}
+\begin{itemize}[leftmargin=1.2em,itemsep=0.2em]
+\item Plots validating a stable NVE run (total energy, kinetic energy, potential energy).
+\item A fitted $\Delta T(t)$ curve and extracted thermal diffusivity $\alpha$.
+\item Thermal conductivity $\kappa$ and uncertainty from repeated velocity seeds.
+\item A short discussion of finite-size and temperature trends ($L_x\times L_y$, $L_z$,$\Delta T$).
+\end{itemize}
+\textbf{Important:} for theoretical considerations, please refer to the following book chapter ([1] \url{https://doi.org/10.1016/B978-0-12-821978-2.00095-7}.\\[0.4em]
+\textbf{Very important:} \textbf{always} refer to the \texttt{LAMMPS} manual (\url{https://docs.lammps.org}.)\\[0.4em]
+\textbf{FUNDAMENTAL:} This tutorial assumes that you are already familiar with Molecular Dynamics simulations, with the concept of timestep, thermostats, NVT, NVE, etc. If not, it is \textbf{mandatory} to practice MD first. There is a (very short) primer on MD in the book chapter [1] \url{https://doi.org/10.1016/B978-0-12-821978-2.00095-7}, but a more detailed explanation can be found in the books by Allen and Tildesly, Computer Simulation of Liquids ([2] \url{https://doi.org/10.1093/oso/9780198803195.001.0001}) and Frenkel and Smit, Understanding Molecular Simulation ([3] url{https://doi.org/10.1016/B978-0-12-267351-1.X5000-7})}
+
+
+\tableofcontents
+\newpage
+
+% ----------------- 1. Concept -----------------
+\section{Concept in plain words}
+AEMD extracts thermal transport properties from how fast a system relaxes from an imposed non-equilibrium temperature profile toward equilibrium.
+
+First of all it is necessary to create an initial \emph{step-like} profile (hot half / cold half), by separately thermostatting the two regions of the sample. Next, the simulation cell can evolve without external coupling by switching to the NVE ensemble, during which we monitor the decay of the average temperature difference $\Delta T(t)$ between the two halves.
+By fitting $\Delta T(t)$ with the analytical solution of the 1D heat equation with periodic boundary conditions (Eq. 49 in [1]), you obtain the thermal diffusivity $\alpha$.
+The thermal conductivity follows from:
+\begin{equation}
+\kappa = \alpha\,\rho\,C_v.
+\end{equation}
+
+\subsection{Learning objectives}
+By the end of this tutorial you should be able to:
+\begin{itemize}[leftmargin=1.2em]
+\item Set up an AEMD run at 300 K for crystalline silicon using \texttt{LAMMPS} + Tersoff.
+\item Diagnose numerical stability of NVE (total-energy conservation vs timestep).
+\item Diagnose physical stability of NVE (KE/PE exchange and temperature drift when thermalization is inadequate).
+\item Fit $\Delta T(t)$ to extract $\alpha$ and compute $\kappa$, including uncertainty via repeated seeds.
+\item Quantify how $\kappa$ depends on cross-section ($L_x\times L_y$), temperature offset ($\Delta T$), and system length ($L_z$).
+\end{itemize}
+
+\subsection{Workflow map}
+\begin{center}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{p{0.23\linewidth} p{0.23\linewidth} p{0.23\linewidth} p{0.23\linewidth}}
+\toprule
+\textbf{Stage 0} & \textbf{Stage 1} & \textbf{Stage 2} & \textbf{Stage 3}\\
+Build + minimize & Equilibrate 300 K (NVT) & Impose step profile (two thermostats) & NVE transient + fit $\Delta T(t)$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ----------------- 2. Setup -----------------
+\section{What you need (software + files)}
+You will run classical MD in \texttt{LAMMPS} and analyze results with Python.
+
+\subsection{Recommended directory structure}
+\begin{lstlisting}
+AEMD_Si_Tersoff/
+  potentials/Si.tersoff
+  in.00_build_minimize.lmp
+  in.01_equilibrate_300K.lmp
+  in.02_impose_step_TH_TC.lmp
+  in.03_nve_aemd.lmp
+  fit_aemd.py
+\end{lstlisting}
+
+\noindent\textbf{Units:} this tutorial uses \texttt{LAMMPS} \texttt{units metal}. Time is in ps; a timestep in fs is set as \texttt{timestep dt\_fs*1e-3}.\\
+\textbf{Potential:} any standard Si Tersoff file is acceptable; place it at \texttt{potentials/Si.tersoff}.
+
+\boxnote{
+\textbf{Suggested checklist}\\
+$\square$ \texttt{LAMMPS} runs a short Tersoff test without errors\\
+$\square$ You can plot columns from text files (Python/Matplotlib)\\
+$\square$ You understand periodic boundaries and what NVE means
+}
+
+% ----------------- 3. Step-by-step -----------------
+\section{Step-by-step workflow (what to run, and what to monitor)}
+This section tells you what each stage should accomplish and what diagnostics you must check.
+
+\subsection{Stage 0: Build + minimize}
+Run \texttt{in.00\_build\_minimize.lmp}. This creates a diamond Si supercell and relaxes it with \texttt{minimize}.
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{Check:} you should know/be familiar with every single flag used in the input file
+
+\item \textbf{Monitor:} reasonable potential energy after minimization; no warnings; correct box size.
+\item \textbf{Sanity:} verify that atom count and box lengths scale correctly when you change $n_x,n_y,n_z$.
+\end{itemize}
+
+\subsection{Stage 1: Equilibrate at 300 K (NVT)}
+Run \texttt{in.01\_equilibrate\_300K.lmp}. This thermalizes the \emph{whole} sample at 300 K.
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{Monitor:} temperature reaches 300 K; PE/KE fluctuate around steady values; no long-term drift.
+\item \textbf{Tip:} if equilibration is too short, later NVE can show systematic temperature drift.
+\end{itemize}
+
+\subsection{Stage 2: Impose the step-like profile (two thermostats)}
+Run \texttt{in.02\_impose\_step\_TH\_TC.lmp}. Split the box into two halves along $z$ and thermostat them at:
+\[
+T_H = 300 + \frac{\Delta T}{2},\qquad T_C = 300 - \frac{\Delta T}{2}.
+\]
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{Monitor:} both halves reach the target temperatures; groups do not overlap; thermostat time is long enough.
+\item \textbf{Tip:} start with $\Delta T=100$--200 K, but later scan $\Delta T$ to verify linear response.
+\end{itemize}
+
+\subsection{Stage 3: NVE transient + record data}
+Run \texttt{in.03\_nve\_aemd.lmp}. Remove thermostats, run NVE, and write:
+\begin{itemize}[leftmargin=1.2em]
+\item $\Delta T(t)=\langle T_H(t)\rangle-\langle T_C(t)\rangle$ into \texttt{aemd\_deltaT.dat}
+\item energies (PE, KE, $E_{\mathrm{tot}}$) into \texttt{aemd\_energy.dat}
+\end{itemize}
+
+\subsection{AEMD diagnostics}
+\boxnote{
+\textbf{Total energy conservation is necessary but not sufficient.}
+You can have a stable $E_{\mathrm{tot}}(t)$ while the sample temperature still drifts because potential energy systematically converts into kinetic energy if the initial state is not properly thermalized (e.g., residual stress, non-equilibrated phonon populations, abrupt thermostat removal). This is unlikely to happen with crystalline silicon as it is a very stable and easy to deal with system. However, \textbf{always} plot $E_{\mathrm{tot}}(t)$ together with KE$(t)$ and PE$(t)$, and verify that the average temperature remains stable.
+}
+
+% ----------------- 4. Fitting -----------------
+\section{Post-processing: fitting $\Delta T(t)$ and computing $\kappa$}
+During Stage 3 you record $\Delta T(t)$. For a step-like initial condition and periodic boundaries, the decay law can be written as:
+\begin{equation}
+\langle \Delta T(t)\rangle =
+\frac{8\,\langle \Delta T(0)\rangle}{\pi^2}
+\sum_{n=0}^{\infty}\frac{1}{(2n+1)^2}
+\exp\!\left[-\left(\frac{(2n+1)\pi}{L_z}\right)^2 \alpha\, t\right].
+\label{eq:dt_series}
+\end{equation}
+\textbf{Question:} what is the suitable number of terms to truncate the series to? Test it: perform a systematic analysis where you fit AEMD data with different number of terms in the series and check the dependence.
+
+\subsection{What you do with the Python script}
+\begin{enumerate}[leftmargin=1.2em]
+\item Run \texttt{LAMMPS} Stage 3 and obtain \texttt{aemd\_deltaT.dat} and \texttt{geom.info}.
+\item Fit $\alpha$ by running: \texttt{python fit\_aemd.py --dt\_fs 1.0} (use your timestep).
+\item The script prints $\alpha$ (m$^2$/s) and $\kappa$ (W/m/K).
+\item Repeat for 4 random seeds and report mean $\pm$ standard deviation.
+\end{enumerate}
+
+\subsection{Fit hygiene (important for clean results)}
+\begin{itemize}[leftmargin=1.2em]
+% \item Ignore the very first transient if thermostats were removed abruptly (e.g., fit from $t>1$--5 ps).
+\item Ensure $\Delta T(t)$ is not dominated by noise (choose $\Delta T$ large enough, but test linearity by scanning $\Delta T$).
+\item Run NVE long enough that $\Delta T(t)$ decays substantially; longer $L_z$ requires longer NVE.
+\item \textbf{Question:} is extracted $\alpha$ stable when changing the fit window? In other words, how does $\alpha$ when you fit over different simulation (NVE) times? Perform a systematic analysis where you fit AEMD data with increasing simulation time lenght and check the dependence
+\end{itemize}
+
+% ----------------- 5. Assignments -----------------
+\section{Assignments (experiments you must run)}
+You will perform a controlled set of AEMD runs. Each run should produce:
+(i) energy diagnostics, (ii) $\Delta T(t)$ data and fit, (iii) extracted $\kappa$ with uncertainty across seeds.
+
+\subsection{Required parameter studies}
+\renewcommand{\arraystretch}{1.25}
+\begin{center}
+\begin{tabular}{p{0.18\linewidth} p{0.26\linewidth} p{0.22\linewidth} p{0.28\linewidth}}
+\toprule
+\textbf{Study} & \textbf{What you change} & \textbf{Values} & \textbf{What you report}\\
+\midrule
+A. Timestep stability (NVE) & \texttt{dt\_fs} in Stage 3 & 0.5, 1.0, 2.0 fs & Drift slope of $E_{\mathrm{tot}}(t)$; choose safe dt\\
+B. Thermalization quality & thermostat time in Stage 2 & 5, 50, 500 ps & Case where KE rises despite stable $E_{\mathrm{tot}}$\\
+C. Cross-section & $n_x,n_y$ (keep $n_z$ fixed) & 2, 4, 6, 8, 10 & $\kappa$ vs $L_xL_y$; pick converged cross-section\\
+D. Temperature offset & $\Delta T$ in Stage 2 & 25, 50, 100, 200 K & $\kappa$ vs $\Delta T$; identify linear-response window\\
+E. Length dependence & $n_z$ (keep $n_x,n_y$ fixed) & 20, 40, 80, 160 (or more) & $\kappa(L_z)$; plot $1/\kappa$ vs $1/L_z$ and extrapolate\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Short questions you must answer (include in your report)}
+\begin{enumerate}[leftmargin=1.2em]
+\item Why is monitoring $E_{\mathrm{tot}}(t)$ alone not enough to validate an AEMD run?
+\item What signs indicate that Stage 2 thermalization was too short or too aggressive?
+\item How does increasing cross-section affect noise and finite-size effects in $\kappa$?
+\item At what $\Delta T$ do you start seeing $\kappa$ depend on $\Delta T$ in your system, and why might that happen?
+\item Why does $\kappa$ typically increase with $L_z$ in finite simulation cells, and what does the $1/\kappa$ vs $1/L_z$ extrapolation represent?
+\end{enumerate}
+
+\subsection{Ensemble averaging}
+For one chosen geometry, run 4 trajectories with different random seeds (change the seed used in velocity initialization).
+Report mean $\pm$ standard deviation of $\kappa$ and comment on the uncertainty.
+
+\section{VERY VERY VERY important!!!}
+Crystalline silicon with Tersoff is a widely tested and benchmarked system, do not expect anything wild from your tests. \textbf{However}, these preliminary tests should always be performed when starting with a new system, new force-field, new parametrization: they set your standard setup and the boundaries of your simulations so you can immediately start with production runs.
+% ----------------- Appendix -----------------
+\appendix
+\section{What each input file does (quick reference)}
+\begin{center}
+\begin{tabular}{p{0.35\linewidth} p{0.58\linewidth}}
+\toprule
+\textbf{File} & \textbf{Purpose}\\
+\midrule
+\texttt{in.00\_build\_minimize.lmp} & Build diamond Si supercell, set Tersoff, minimize, write restart.\\
+\texttt{in.01\_equilibrate\_300K.lmp} & Assign velocities and run NVT at 300 K, write restart.\\
+\texttt{in.02\_impose\_step\_TH\_TC.lmp} & Split along $z$, thermostat hot/cold halves at $T_H/T_C$, write restart.\\
+\texttt{in.03\_nve\_aemd.lmp} & Run NVE, output $\Delta T(t)$ and energy diagnostics to text files.\\
+\texttt{fit\_aemd.py} & Fit $\Delta T(t)$ to Eq.~\eqref{eq:dt_series} (truncated series) and compute $\kappa$.\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Post-processing with \texttt{fit\_aemd.py}}
+This section explains in detail how the analysis script \texttt{fit\_aemd.py} converts the raw AEMD output into
+(i) a thermal diffusivity $\alpha$, (ii) a thermal conductivity $\kappa$, and (iii) a diagnostic plot overlaying
+$\Delta T(t)$ data and the fitted curve.
+
+\subsection{Inputs expected by the script}
+The script assumes two text files produced by the LAMMPS workflow:
+
+\begin{itemize}[leftmargin=1.2em]
+\item \texttt{geom.info}: contains a single data line (the last non-comment line is used) with
+\[
+N\;\; V\;(\text{\AA}^3)\;\; L_z\;(\text{\AA}),
+\]
+where $N$ is the number of atoms, $V$ is the simulation cell volume, and $L_z$ is the box length along the
+transport direction.
+The script uses these quantities to compute the number density $n=N/V$ and to set the geometric scale $L_z$
+that appears in the analytical heat-equation solution.
+
+\item \texttt{aemd\_deltaT.dat}: the time series of the hot/cold half temperatures and their difference.
+Two formats are supported:
+\begin{enumerate}[leftmargin=1.2em]
+\item With time column (recommended):
+\[
+\texttt{step}\;\; \texttt{time(ps)}\;\; T_H\;\; T_C\;\; \Delta T
+\]
+\item Without time column:
+\[
+\texttt{step}\;\; T_H\;\; T_C\;\; \Delta T
+\]
+In this case, the script reconstructs time using the command line timestep \texttt{--dt\_fs}:
+\[
+t(\text{ps}) = \texttt{step} \times (dt_{\mathrm{fs}}\times 10^{-3}) .
+\]
+\end{enumerate}
+\end{itemize}
+
+\subsection{What is fitted: the AEMD decay law for a step profile}
+In AEMD, after imposing a step-like temperature profile (hot half/cold half) and switching to NVE, the average
+temperature difference between the two halves decays according to the 1D heat equation with periodic boundaries.
+The script fits $\Delta T(t)$ using the truncated series model of Eq.~\eqref{eq:dt_series}. In practice, the infinite series is truncated to \texttt{nterms} terms (default 20), specified by
+\texttt{--nterms}. Increasing \texttt{nterms} allows you to check convergence of the series representation.
+
+\subsection{Fit strategy used (no SciPy required)}
+The model in Eq.~\eqref{eq:dt_series} is \emph{nonlinear} in $\alpha$ but \emph{linear} in $\Delta T_0$.
+The script exploits this:
+
+\begin{enumerate}[leftmargin=1.2em]
+\item \textbf{Choose a trial diffusivity $\alpha$.}
+For each trial $\alpha$, define the ``shape function'':
+\[
+B(t;\alpha) \equiv \frac{8}{\pi^2}
+\sum_{n=0}^{n_{\mathrm{terms}}-1}\frac{1}{(2n+1)^2}
+\exp\!\left[-\left(\frac{(2n+1)\pi}{L_z}\right)^2 \alpha\, t\right].
+\]
+Then $\langle \Delta T(t)\rangle \approx \Delta T_0\,B(t;\alpha)$.
+
+\item \textbf{Solve the best $\Delta T_0$ analytically (least squares).}
+Since the model is linear in $\Delta T_0$, the optimal $\Delta T_0$ for a fixed $\alpha$ is:
+\[
+\Delta T_0^{\star}(\alpha) = \frac{\sum_i B_i(\alpha)\,\Delta T_i}{\sum_i B_i^2(\alpha)}.
+\]
+This avoids a 2D nonlinear optimization.
+
+\item \textbf{Pick the $\alpha$ that minimizes the mean squared error (MSE).}
+The script performs a coarse grid search for $\alpha$ in log-space around a physically motivated guess, then
+refines locally around the best value.
+
+\item \textbf{Use a fit window.}
+You can exclude early-time transients (e.g.\ thermostat removal artifacts) using \texttt{--tmin\_ps} and optionally
+truncate late times with \texttt{--tmax\_ps}. Only data in the chosen window are used in the fit.
+\end{enumerate}
+
+\subsection{Units handled by the script}
+Internally, the fit is performed using:
+\[
+L_z \;[\text{\AA}], \quad t\;[\text{ps}], \quad \alpha\;[\text{\AA}^2/\text{ps}],
+\]
+which makes the exponential argument dimensionless in Eq.~\eqref{eq:dt_series}.
+The script converts to SI units using:
+\[
+1\;\text{\AA}^2/\text{ps} = 10^{-8}\;\text{m}^2/\text{s}.
+\]
+
+\subsection{From diffusivity to conductivity}
+After extracting $\alpha$, the script computes the conductivity using:
+\[
+\kappa = \alpha\, C_{\mathrm{vol}},
+\]
+where $C_{\mathrm{vol}}$ is the volumetric heat capacity (J\,m$^{-3}$\,K$^{-1}$).
+By default, the script uses the \textbf{classical MD} heat capacity:
+\[
+C_{\mathrm{vol}} \approx 3\,n\,k_B, \qquad n=\frac{N}{V},
+\]
+with $n$ the number density, $k_B$ Boltzmann constant, and $V$ the cell volume in m$^3$.
+This is consistent with equipartition in classical MD; it is \emph{not} a quantum-corrected heat capacity.
+
+\subsection{Plot: $\Delta T(t)$ data vs fitted curve}
+For diagnostics, the script saves a figure (default \texttt{aemd\_fit.png}) that overlays:
+\begin{itemize}[leftmargin=1.2em]
+\item all $\Delta T(t)$ points (faint markers),
+\item the subset used in the fit window (highlighted markers),
+\item the fitted curve evaluated on a dense time grid within the fit window.
+\end{itemize}
+This plot is essential to visually validate that the model captures the decay and that your chosen fit window is appropriate.
+
+\subsection{Typical command lines}
+\begin{lstlisting}
+# Basic run (assumes aemd_deltaT.dat includes time column)
+python fit_aemd.py
+
+# If your aemd_deltaT.dat does NOT include time column, specify timestep:
+python fit_aemd.py --dt_fs 1.0
+
+# Increase series terms and exclude first 2 ps from the fit:
+python fit_aemd.py --nterms 40 --tmin_ps 2.0 --plotfile deltaT_fit.png
+\end{lstlisting}
+
+\subsection{Sanity checks you should always perform}
+\begin{itemize}[leftmargin=1.2em]
+\item \textbf{Series convergence:} run with \texttt{--nterms 5, 10, 20, 40, 80} and check that $\alpha$ changes negligibly.
+\item \textbf{Fit-window stability:} vary \texttt{--tmin\_ps} slightly (e.g.\ 1--5 ps) and verify $\alpha$ is robust.
+\item \textbf{Noise regime:} if late-time data are noisy, consider setting \texttt{--tmax\_ps} to limit the fit window.
+\item \textbf{Physical consistency:} compare $\kappa$ across multiple seeds and report mean $\pm$ standard deviation.
+\end{itemize}
+
+\subsection{Before you run}
+This is just a suggested way to fit it. If you want, you can build a $\Delta T(t)$ function and fit it  with \texttt{curve\_fit} from \texttt{SciPy} or even with \texttt{Gnuplot}. It's up to you, results won't change.
+
+
+
+% \section{Notes for customization}
+% This handout is intentionally modular. Typical variations you might introduce:
+% \begin{itemize}[leftmargin=1.2em]
+% \item Replace Tersoff with another Si potential (e.g., Stillinger--Weber) and compare trends.
+% \item Replace the classical $C_v$ with a temperature-dependent (or quantum-corrected) heat capacity and discuss differences.
+% \item Compare different thermostat damping constants in Stage 1/2 and their impact on NVE stability.
+% \end{itemize}
+
+\end{document}
