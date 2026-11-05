@@ -18,11 +18,12 @@ variable        dt_fs  equal 1.0          # fs
 variable        Tdamp  equal 0.1          # ps (typical in metal units)
 variable        teq_ps equal 50.0         # try 20, 50, 100 ps as an exercise
 variable        nsteps equal ceil(v_teq_ps/(v_dt_fs*1.0e-3))
+variable        seed   index 12345        # independent runs: lmp -var seed 4321 ...
 # ----------------------
 
 timestep        ${dt_fs}e-3               # fs -> ps (metal units)
 
-velocity        all create ${T0} 12345 mom yes rot yes dist gaussian
+velocity        all create ${T0} ${seed} mom yes rot yes dist gaussian
 
 reset_timestep  0
 thermo          200

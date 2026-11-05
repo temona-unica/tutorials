@@ -1,82 +1,127 @@
-from ase.build import bulk
-from ase.io import lammpsdata
-from kaldo.forceconstants import ForceConstants
-from kaldo.conductivity import Conductivity
-from kaldo.phonons import Phonons
-from ase.io import read,write
-import kaldo.controllers.plotter as plotter
-import matplotlib
-import numpy as np
+#!/usr/bin/env python3
+"""
+run_kaldo.py
+
+Harmonic and anharmonic lattice dynamics of crystalline Si (Stillinger-Weber)
+with kaldo, starting from the force constants computed by LAMMPS.
+
+Reads
+    si_relaxed.lmp        relaxed unit cell            (in.00_relax_and_ifcs.lmp)
+    si_supercell.lmp      supercell after "replicate"  (in.00_relax_and_ifcs.lmp)
+    Dyn.form, THIRD       second- and third-order IFCs (in.00_relax_and_ifcs.lmp)
+Writes
+    replicated_atoms.xyz  supercell read by kaldo together with Dyn.form and THIRD
+    dynmat/               phonon and conductivity data (reused by plot_kaldo.py)
+    plots/                dispersion and DOS data       (reused by plot_kaldo.py)
+"""
+
 import warnings
+import numpy as np
+from ase.io import lammpsdata, write
+from kaldo.forceconstants import ForceConstants
+from kaldo.phonons import Phonons
+from kaldo.conductivity import Conductivity
+import kaldo.controllers.plotter as plotter
 
 warnings.filterwarnings("ignore")
 
-atoms=lammpsdata.read_lammps_data('si_relaxed.lmp',Z_of_type={1:14},sort_by_id='True',units = 'metal',style = 'atomic')
-'''
-this will read the lammps datafile. The atomic species in the datafile are provided as numbers '1, 2, ...' so we have
-to tell ASE which is which using a dictionary where we pass the atomic number per each type (in this case just 1 : Silicon)
+# ----------------------------------------------------------------------------
+# Settings: keep them identical in plot_kaldo.py
+# ----------------------------------------------------------------------------
+NREP = 3             # must match "replicate" in in.00_relax_and_ifcs.lmp
+KMESH = 5            # q-point mesh KMESH x KMESH x KMESH for lifetimes and kappa
+KDOS = 20            # finer mesh used only for the DOS (harmonic, cheap)
+TEMPERATURE = 300    # K
+IS_CLASSIC = False   # False: Bose-Einstein populations; True: classical populations
+FOLDER = "dynmat"    # kaldo stores here everything it computes
 
-Z_of_type={1:14}
-
-'''
+supercell = (NREP, NREP, NREP)
 
 
+def read_lmp(fname):
+    # LAMMPS type 1 -> Si (Z = 14)
+    return lammpsdata.read_lammps_data(fname, Z_of_type={1: 14}, sort_by_id=True,
+                                       units="metal", style="atomic")
 
-nrep = 3
-supercell = np.array([nrep, nrep, nrep])
-write('replicated_atoms.xyz',format ='extxyz',images=atoms.copy().repeat(supercell))
-'''
-replicating the cell according of the number of replicas we specified in in.dynmat
-'''
 
-# Print reminder information
-print('Supercell structures and LAMMPS input generated.')
-print('Supercell dimension is: ' + str(supercell))
+def replicate_like_lammps(unit, nrep):
+    """Supercell with the atom order of the LAMMPS "replicate" command.
 
-forceconstants = ForceConstants.from_folder(folder='.',supercell=supercell,format='lammps') #creating the forceconstants object
+    LAMMPS loops over the replicas with the x index running fastest, while
+    ase.Atoms.repeat() runs the z index fastest. kaldo assigns the columns of
+    Dyn.form and THIRD to the atoms of replicated_atoms.xyz in the order they
+    appear, so the two orders must coincide.
+    """
+    sc = None
+    for k in range(nrep[2]):
+        for j in range(nrep[1]):
+            for i in range(nrep[0]):
+                block = unit.copy()
+                block.translate(i * unit.cell[0] + j * unit.cell[1] + k * unit.cell[2])
+                sc = block if sc is None else sc + block
+    sc.set_cell(unit.cell[:] * np.array(nrep)[:, None])
+    return sc
 
-kx=3
-ky=3
-kz=3
-kpts = [kx, ky, kz]
-temperature = 300
-is_classic = False
-k_label = str(kx) + '_' + str(ky) + '_' + str(kz)
 
-# Create a phonon object
-phonons = Phonons(forceconstants=forceconstants,kpts=kpts,is_classic=is_classic,temperature=temperature,folder='dynmat',storage='numpy')
-'''
-this will create the phonon object specifying also the k-mesh to calculate the phonon and anharmonic properties in the reciprocal space
-A finer mesh will increase calculation time.
-is_classic = False, True will tell if the phonon population is quantum or classical
-In folder='dynmat' all the results will be saved and you can change the name as you wish
-'''
+# ----------------------------------------------------------------------------
+# 1. Geometry: unit cell and supercell consistent with the LAMMPS IFC files
+# ----------------------------------------------------------------------------
+atoms = read_lmp("si_relaxed.lmp")
+print(f"Unit cell: {len(atoms)} atoms, a = {atoms.cell.lengths()[0] * np.sqrt(2):.4f} A")
 
-kpath=atoms.cell.bandpath(path='GXUGL',npoints=200,special_points={'G': [0, 0, 0], 'X': [0.5, 0, 0.5], 'K': [0.375, 0.375, 0.375], 'U': [0.625, 0.25, 0.625], 'L': [0.5, 0.5, 0.5]})
-plotter.plot_dispersion(phonons,with_velocity=True,is_showing=False,manually_defined_path=kpath)
-plotter.plot_dos(phonons,p_atoms=None,bandwidth=0.1,n_points=200,filename='dos',is_showing=False)
-'''
-kpath is the object containing the symmetry point for the calculation of the dispersion relations and are referred to your structure
-(in fact are a property of the atoms object).
-Plotter.plot_dispersion will plot and save them, along with the group velocities along the same direction.
-Plotter.plot_dos will plot and save the density of vibrational states, where you can change the number of points and the bandwidth
-of the gaussian function used for smoothing it.
-is_showing=False,True is a flag to plot it on-the-fly but for the moment let's turn it off as we will only save the data
-'''
+replicated = replicate_like_lammps(atoms, supercell)
+reference = read_lmp("si_supercell.lmp")
+d = np.linalg.solve(reference.cell[:].T, (replicated.positions - reference.positions).T).T
+mismatch = np.abs((d - np.rint(d)) @ reference.cell[:]).max()
+if mismatch > 1e-4:
+    raise RuntimeError(f"replicated_atoms.xyz does not match si_supercell.lmp "
+                       f"(max deviation {mismatch:.3f} A): check NREP.")
+write("replicated_atoms.xyz", replicated, format="extxyz")
+print(f"Supercell: {supercell}, {len(replicated)} atoms (atom order checked against LAMMPS)")
 
-# Calculate conductivity  with  relaxation time approximation (rta)
-print('\n')
-rta_cond_matrix = Conductivity(phonons=phonons, method='rta').conductivity.sum(axis=0)
-print('Rta conductivity (W/mK): %.3f'%(np.mean(np.diag(rta_cond_matrix))))
-print(rta_cond_matrix)
+# ----------------------------------------------------------------------------
+# 2. Force constants: Dyn.form (second order) and THIRD (third order)
+# ----------------------------------------------------------------------------
+forceconstants = ForceConstants.from_folder(folder=".", supercell=supercell, format="lammps")
 
-# Calculate conductivity  with  self-consistent approach (sc)
-print('\n')
-sc_cond_matrix = Conductivity(phonons=phonons, method='sc',n_iterations=20).conductivity.sum(axis=0)
-print('Self-consistent conductivity (W/mK): %.3f'%(np.mean(np.diag(sc_cond_matrix))))
-print(sc_cond_matrix)
-'''
-these two will calculate the thermal conductivity according to the two different methods. It will print the mean value and also the
-thermal conductivity tensor. Once you calculate these data for a given set of kx,ky,kz it will be saved in the folder='dynmat'
-and accessible for later, if you change just one of these it will calculate them from scratch.
-'''
+# ----------------------------------------------------------------------------
+# 3. Phonons on the q-point mesh
+# ----------------------------------------------------------------------------
+phonons = Phonons(forceconstants=forceconstants, kpts=(KMESH, KMESH, KMESH),
+                  is_classic=IS_CLASSIC, temperature=TEMPERATURE,
+                  folder=FOLDER, storage="numpy")
+
+# Acoustic sum rule check: the first q-point of the mesh is Gamma
+print("Frequencies at Gamma (THz):", np.array2string(phonons.frequency[0], precision=4))
+
+# ----------------------------------------------------------------------------
+# 4. Dispersion along G-X-W-K-G-L and DOS
+# ----------------------------------------------------------------------------
+# Reduced coordinates of the fcc special points (same values used with ALAMODE)
+special_points = {"G": [0, 0, 0], "X": [0.5, 0, 0.5], "W": [0.5, 0.25, 0.75],
+                  "K": [0.375, 0.375, 0.75], "L": [0.5, 0.5, 0.5]}
+kpath = atoms.cell.bandpath(path="GXWKGL", npoints=250, special_points=special_points)
+plotter.plot_dispersion(phonons, with_velocity=True, is_showing=False,
+                        manually_defined_path=kpath)
+
+phonons_dos = Phonons(forceconstants=forceconstants, kpts=(KDOS, KDOS, KDOS),
+                      is_classic=IS_CLASSIC, temperature=TEMPERATURE,
+                      folder=FOLDER + "_dos", storage="numpy")
+plotter.plot_dos(phonons_dos, bandwidth=0.05, n_points=400, is_showing=False)
+
+# ----------------------------------------------------------------------------
+# 5. Thermal conductivity: relaxation time approximation and full solution
+# ----------------------------------------------------------------------------
+rta = Conductivity(phonons=phonons, method="rta", n_iterations=0, storage="numpy")
+kappa_rta = rta.conductivity.sum(axis=0)
+
+sc = Conductivity(phonons=phonons, method="sc", n_iterations=100, tolerance=0.1,
+                  storage="numpy")
+kappa_sc = sc.conductivity.sum(axis=0)
+
+np.set_printoptions(precision=2, suppress=True)
+print(f"\nThermal conductivity at {TEMPERATURE} K, {KMESH}x{KMESH}x{KMESH} mesh")
+print(f"  RTA            : {np.trace(kappa_rta) / 3:8.2f} W/m/K")
+print(kappa_rta)
+print(f"  self-consistent: {np.trace(kappa_sc) / 3:8.2f} W/m/K")
+print(kappa_sc)

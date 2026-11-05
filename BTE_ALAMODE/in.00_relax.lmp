@@ -1,0 +1,23 @@
+# in.00_relax.lmp
+# Relax the Si unit cell (Stillinger-Weber). Same stage (A) of the kaldo tutorial.
+
+units           metal
+boundary        p p p
+atom_style      atomic
+atom_modify     map yes
+
+read_data       si.lmp
+pair_style      sw
+pair_coeff      * * potentials/Si.sw Si
+mass            1 28.0855
+
+thermo_style    custom step pe press cella cellb cellc
+thermo_modify   format float %18.10f
+
+# Relax atomic positions and cell (isotropic), target pressure 0.
+# fixedpoint keeps the origin of the cell at (0,0,0) while the cell shrinks or grows.
+min_style       cg
+fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
+minimize        0.0 1.0e-12 10000 100000
+unfix           MIN
+write_data      si_relaxed.lmp

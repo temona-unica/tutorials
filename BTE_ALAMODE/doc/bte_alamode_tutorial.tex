@@ -1,0 +1,413 @@
+% !TEX program = pdflatex
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,margin=2.2cm,headheight=14pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+% ----------------- Styling (shared by all TEMONA tutorials) -----------------
+\definecolor{TemonaBlue}{HTML}{0B3D4A}
+\definecolor{LightBox}{HTML}{F2F6F8}
+\definecolor{QuestionBG}{HTML}{FBF7EC}
+\definecolor{QuestionRule}{HTML}{B8962E}
+\definecolor{CodeBG}{HTML}{F5F5F5}
+\definecolor{GridGray}{HTML}{B6C2CC}
+\hypersetup{colorlinks=true, linkcolor=TemonaBlue, urlcolor=TemonaBlue, citecolor=TemonaBlue}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textcolor{TemonaBlue}{\textbf{Lattice dynamics and phonon BTE with ALAMODE}}}
+\rhead{\textcolor{TemonaBlue}{\thepage}}
+\renewcommand{\headrulewidth}{0.6pt}
+
+\lstdefinestyle{temona}{basicstyle=\ttfamily\small, backgroundcolor=\color{CodeBG},
+  frame=single, rulecolor=\color{GridGray}, breaklines=true, columns=fullflexible,
+  keepspaces=true, tabsize=4, showstringspaces=false, upquote=true}
+\lstset{style=temona}
+
+\newtcolorbox{infobox}{breakable, colback=LightBox, colframe=TemonaBlue, boxrule=0.5pt,
+  arc=1mm, left=2mm, right=2mm, top=1mm, bottom=1mm}
+\newtcolorbox{question}[1][Question]{breakable, colback=QuestionBG, colframe=QuestionRule,
+  boxrule=0.4pt, arc=1mm, left=2mm, right=2mm, top=1mm, bottom=1mm,
+  fonttitle=\bfseries\small, coltitle=black, colbacktitle=QuestionBG, title={#1},
+  attach title to upper={\ }}
+\newcommand{\kaldo}{\texorpdfstring{$\kappa$ALDo}{kALDo}}
+\newcommand{\WmK}{W\,m$^{-1}$\,K$^{-1}$}
+\newcommand{\file}[1]{\texttt{#1}}
+\setlist{leftmargin=1.4em, itemsep=0.15em}
+
+% ----------------- Document -----------------
+\title{\textcolor{TemonaBlue}{\LARGE\bfseries Phonons, lifetimes and lattice thermal conductivity of silicon with ALAMODE}\\[0.4em]
+\large Hands-on tutorial on harmonic and anharmonic lattice dynamics and on the phonon Boltzmann transport equation}
+\author{TEMONA group\\[0.2em]\small Department of Physics, University of Cagliari}
+\date{\small Revised version, November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{infobox}
+\textbf{System.} Crystalline silicon (diamond structure) described by the Stillinger-Weber (SW) potential~\cite{sw1985}, file \file{potentials/Si.sw}.\\[0.3em]
+\textbf{Goal.} Compute the same quantities of the \kaldo{} tutorial (folder \file{BTE}) with ALAMODE~\cite{alamode2014}: phonon dispersion, density of states (DOS), modal heat capacity, lifetimes, mean free paths and lattice thermal conductivity at 300~K. LAMMPS provides the forces on displaced supercells, ALM extracts the interatomic force constants (IFCs) from these forces, and ANPHON solves the lattice dynamics and the Boltzmann transport equation (BTE).\\[0.3em]
+\textbf{Requirements.} ALAMODE~1.5 (programs \texttt{alm} and \texttt{anphon}, Python tools \file{displace.py} and \file{extract.py} from the \file{tools/} folder of the distribution), any LAMMPS build with the \texttt{MANYBODY} package, and a Python environment with \texttt{ase}, \texttt{numpy} and \texttt{matplotlib}.\\[0.3em]
+\textbf{Same settings as the \kaldo{} tutorial.} Potential, relaxed structure, $3\times3\times3$ supercell (54 atoms), displacement amplitudes (0.01 and 0.04~\AA), $q$-point mesh ($5\times5\times5$), temperature and statistics coincide, so the two sets of results can be compared mode by mode.\\[0.3em]
+\textbf{Manuals.} ALAMODE documentation at \url{https://alamode.readthedocs.io}, with the description of every input tag of ALM and ANPHON.
+\end{infobox}
+
+\tableofcontents
+\newpage
+
+% ==========================================================
+\section{Overview}
+
+The physics of this tutorial is the one described in the \kaldo{} tutorial, which you should read first. The harmonic IFCs define the phonons, the third-order IFCs define their three-phonon scattering rates, and the BTE combines heat capacities, group velocities and lifetimes into the thermal conductivity tensor $\boldsymbol{\kappa}$. The two tutorials differ in how the IFCs are obtained and in how the BTE is solved.
+
+In the \kaldo{} tutorial the LAMMPS \texttt{PHONON} package computes every IFC by central finite differences. ALAMODE follows the approach common to most lattice dynamics codes. ALM uses the space group of the crystal to identify the independent IFCs, and suggests a small set of displacement patterns. An external code, here LAMMPS, computes the forces on each displaced supercell. ALM then fits the independent IFCs to the displacement-force data by least squares. The same procedure works unchanged with forces from density functional theory, which is the main reason to learn it.
+
+ANPHON computes $\boldsymbol{\kappa}$ within the relaxation time approximation (RTA), and it evaluates the energy-conserving delta functions with the tetrahedron method. The full solution of the linearized BTE is not available in ANPHON~1.5. We therefore compare the RTA results of the two codes, and we use the self-consistent \kaldo{} result to estimate the error of the RTA.
+
+% ==========================================================
+\section{Learning objectives}
+
+By the end of this tutorial you should be able to:
+\begin{itemize}
+\item generate symmetry-adapted displacement patterns with ALM and compute the corresponding forces with LAMMPS;
+\item extract second- and third-order IFCs by least-squares fitting and judge the quality of the fit;
+\item compute dispersion, DOS, heat capacity, participation ratio and scattering phase space with ANPHON;
+\item compute lifetimes, mean free paths and $\boldsymbol{\kappa}$ within the RTA, and reconstruct $\kappa$ from the per-mode data;
+\item compare two independent implementations and attribute their residual differences to specific numerical choices.
+\end{itemize}
+
+% ==========================================================
+\section{Workflow and files}
+
+\begin{center}
+\begin{tabular}{@{}p{0.19\linewidth}p{0.45\linewidth}p{0.30\linewidth}@{}}
+\toprule
+\textbf{Stage} & \textbf{Task} & \textbf{Main outputs}\\
+\midrule
+0 (LAMMPS) & Relax the Si unit cell & \file{si\_relaxed.lmp}\\
+1 (Python) & Build the supercell, write all ALAMODE inputs & \file{si\_supercell.lmp}, \file{alm\_*.in}, \file{anphon\_*.in}\\
+2 (ALM) & Symmetry analysis and displacement patterns & \file{si.pattern\_*}\\
+3 (LAMMPS) & Forces on the displaced supercells & \file{DFSET\_harmonic}, \file{DFSET\_cubic}\\
+4 (ALM) & Fit of the second- and third-order IFCs & \file{si\_harm.xml}, \file{si\_cubic.xml}\\
+5 (ANPHON) & Dispersion, DOS, phase space, RTA conductivity & \file{si\_bands.*}, \file{si\_dos.*}, \file{si\_sps\_5.*}, \file{si\_rta\_5.*}\\
+6 (Python) & Per-mode analysis, plots, comparison with \kaldo & \file{fig\_*.png}, \file{modes\_alamode.dat}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The folder contains:
+\begin{itemize}
+\item \file{si.lmp}, \file{potentials/Si.sw}: the same structure and potential of the \kaldo{} tutorial;
+\item \file{in.00\_relax.lmp}: relaxation of the unit cell (block A of the \kaldo{} input);
+\item \file{01\_make\_alamode\_inputs.py}: supercell and ALAMODE input files;
+\item \file{02\_run\_forces.sh} and \file{in.forces.lmp}: displaced supercells and forces;
+\item \file{plot\_alamode.py}: per-mode analysis and figures;
+\item \file{compare\_with\_kaldo.py}: comparison with the results of the \kaldo{} tutorial;
+\item \file{run\_all.sh}: all stages in sequence, for a second run once you know what each stage does.
+\end{itemize}
+Set the paths at the top of \file{02\_run\_forces.sh} and \file{run\_all.sh}, or define them in the shell:
+\begin{lstlisting}
+export LMP=/path/to/lmp                         # LAMMPS executable
+export ALAMODE_BIN=/path/to/alamode/_build      # contains alm/alm and anphon/anphon
+export ALAMODE_TOOLS=/path/to/alamode/tools     # contains displace.py and extract.py
+export MPIRUN="mpirun -np 4"                    # launcher for anphon
+\end{lstlisting}
+
+% ==========================================================
+\section{Theory specific to ALAMODE}
+
+\subsection{Force constants from a least-squares fit}
+
+For a supercell with displacements $u_{j\beta}$ the force on atom $i$ is, up to third order,
+\begin{equation}
+F_{i\alpha} = -\sum_{j\beta}\Phi^{\alpha\beta}_{ij}\,u_{j\beta} - \frac{1}{2}\sum_{j\beta,k\gamma}\Phi^{\alpha\beta\gamma}_{ijk}\,u_{j\beta}u_{k\gamma} .
+\label{eq:forces}
+\end{equation}
+Space-group symmetry, permutation symmetry and the acoustic sum rule relate most of the IFCs to each other. ALM keeps only the independent ones, which for Si in the 54-atom supercell are 21 harmonic and 36 cubic parameters. It then writes Eq.~\eqref{eq:forces} for every atom of every displaced configuration and solves the resulting overdetermined linear system by least squares. The quality of the fit is given by the relative residual
+\begin{equation}
+\text{fitting error} = \left(\frac{\sum |\mathbf{F}^{\rm LAMMPS} - \mathbf{F}^{\rm fit}|^2}{\sum |\mathbf{F}^{\rm LAMMPS}|^2}\right)^{1/2} .
+\end{equation}
+
+The range of the IFCs is set by the \texttt{\&cutoff} block of the ALM input. We keep all harmonic pairs within the supercell (\texttt{None}) and the cubic terms up to 7.3~Bohr (3.86~\AA). This value includes the second neighbours of Si (3.84~\AA), which interact through the three-body term of the SW potential, while the SW interactions vanish beyond 3.77~\AA{} from each atom.
+
+\subsection{Conventions of ANPHON}
+
+ANPHON reports frequencies in cm$^{-1}$ (1~THz = 33.356~cm$^{-1}$) and group velocities in m/s. For each mode it reports the linewidth $\Gamma_\mu$ as the half width at half maximum (HWHM) of the phonon spectral function, also in cm$^{-1}$. The lifetime is therefore
+\begin{equation}
+\tau_\mu = \frac{1}{2\,\Gamma_\mu},
+\end{equation}
+with $\Gamma_\mu$ converted to angular frequency. The scattering rate $1/\tau_\mu = 2\Gamma_\mu$ is the quantity that \kaldo{} calls \texttt{bandwidth}. The conductivity is then given by the RTA expression of the \kaldo{} tutorial,
+\begin{equation}
+\kappa_{\alpha\beta} = \frac{1}{N_q V}\sum_\mu c_\mu\, v_{\mu\alpha}\, v_{\mu\beta}\, \tau_\mu .
+\label{eq:rta}
+\end{equation}
+
+ANPHON computes the phonons only at the irreducible $q$-points of the mesh, 10 out of 125 for the $5\times5\times5$ mesh, each with a weight equal to the fraction of the mesh it represents. The tensor printed in \file{.kl} is symmetrized and is exactly isotropic for cubic Si. Before evaluating Eq.~\eqref{eq:rta}, ANPHON also averages $\Gamma_\mu$ over degenerate branches (frequencies within 0.01~cm$^{-1}$), which restores the symmetry broken by the arbitrary choice of eigenvectors in a degenerate subspace.
+
+% ==========================================================
+\section{Stage 0: relaxation of the unit cell}
+
+The input \file{in.00\_relax.lmp} coincides with block (A) of the \kaldo{} input. It relaxes positions and cell size at zero pressure and writes \file{si\_relaxed.lmp}, with $a = 5.431$~\AA.
+\begin{lstlisting}
+lmp -in in.00_relax.lmp
+\end{lstlisting}
+
+% ==========================================================
+\section{Stage 1: supercell and input files}
+
+ALM exchanges displacements and forces with LAMMPS as Cartesian vectors. The lattice vectors and the atomic positions in the ALM input must therefore be expressed in the same Cartesian frame used by LAMMPS. The primitive cell of the diamond lattice is stored by LAMMPS as a tilted triclinic box, so it is safer to generate the inputs from the data file than to write them by hand. The script \file{01\_make\_alamode\_inputs.py} reads \file{si\_relaxed.lmp}, builds the $3\times3\times3$ supercell, and writes \file{si\_supercell.lmp} in the format expected by the ALAMODE LAMMPS interface (five columns, no image flags, \texttt{Atoms} as the last section). It then writes all the ALAMODE inputs.
+\begin{lstlisting}
+python 01_make_alamode_inputs.py
+\end{lstlisting}
+The settings at the top of the script mirror those of \file{run\_kaldo.py}:
+\begin{lstlisting}[language=Python]
+NREP = 3                 # supercell = NREP x NREP x NREP primitive cells
+KMESH = 5                # q-point mesh for lifetimes and thermal conductivity
+KDOS = 20                # finer q-point mesh, used only for the DOS (cheap)
+TEMPERATURE = 300        # K
+CUTOFF_CUBIC = 7.3       # Bohr (3.86 A): cubic IFCs up to second neighbours
+\end{lstlisting}
+As an example, the ALM input for the cubic IFCs begins as follows (the \texttt{\&position} block lists the fractional coordinates of the 54 atoms):
+\begin{lstlisting}
+&general
+  PREFIX = si_cubic
+  MODE = optimize
+  NAT = 54; NKD = 1
+  KD = Si
+/
+&optimize
+  DFSET = DFSET_cubic
+  FC2XML = si_harm.xml   # harmonic IFCs are kept fixed
+/
+&interaction
+  NORDER = 2
+/
+&cell
+  1.8897261246   # lattice factor: Angstrom -> Bohr
+     11.5207842498      0.0000000000      0.0000000000
+      5.7603921249      9.9772918318      0.0000000000
+      5.7603921249      3.3257639439      9.4066809496
+/
+&cutoff
+  Si-Si None 7.3   # harmonic: all pairs in the supercell; cubic: 7.3 Bohr
+/
+\end{lstlisting}
+
+% ==========================================================
+\section{Stage 2: displacement patterns}
+
+\begin{lstlisting}
+alm alm_suggest.in > alm_suggest.log
+\end{lstlisting}
+With \texttt{MODE = suggest}, ALM determines the space group (Fd$\bar{3}$m, 1296 operations including the 27 lattice translations of the supercell), identifies the independent IFCs, and writes the minimal set of displacement patterns into \file{si.pattern\_HARMONIC} and \file{si.pattern\_ANHARM3}. For Si it suggests 1 harmonic pattern, in which one atom is displaced along one direction, and 31 cubic patterns, in which one or two atoms are displaced.
+
+\begin{question}
+A single displaced configuration is enough to determine all 21 harmonic parameters of Si. Explain why, using the symmetry of the diamond structure. How many configurations would you need with a direct finite-difference approach that ignores symmetry?
+\end{question}
+
+% ==========================================================
+\section{Stage 3: displaced supercells and forces}
+
+The script \file{02\_run\_forces.sh} performs three steps:
+\lstinputlisting[caption={\file{02\_run\_forces.sh}}, captionpos=t]{../02_run_forces.sh}
+\file{displace.py} applies the patterns to \file{si\_supercell.lmp} with an amplitude of 0.01~\AA{} (harmonic) and 0.04~\AA{} (cubic), the same values of \texttt{gamma2} and \texttt{gamma3} in the \kaldo{} tutorial. Each displaced structure is then passed to LAMMPS, which only evaluates the forces:
+\lstinputlisting[caption={\file{in.forces.lmp}}, captionpos=t]{../in.forces.lmp}
+Finally, \file{extract.py} subtracts the reference positions and writes displacements and forces in Rydberg atomic units (Bohr and Ry/Bohr) into \file{DFSET\_harmonic} and \file{DFSET\_cubic}. Each line of a DFSET file contains the three displacement components and the three force components of one atom.
+
+\begin{infobox}
+\textbf{What you should obtain.} The files \file{harm1.lammps}, \file{cubic01.lammps} to \file{cubic31.lammps}, the corresponding \file{XFSET.*} files, and the two DFSET files. With 32 independent LAMMPS runs the stage takes less than a minute; most of the time is spent starting LAMMPS.
+\end{infobox}
+
+% ==========================================================
+\section{Stage 4: fit of the force constants}
+
+\begin{lstlisting}
+alm alm_harmonic.in > alm_harmonic.log
+alm alm_cubic.in    > alm_cubic.log
+grep "Fitting error" alm_harmonic.log alm_cubic.log
+\end{lstlisting}
+The first run fits the harmonic IFCs and writes \file{si\_harm.xml}. The second run fits the cubic IFCs while keeping the harmonic ones fixed (tag \texttt{FC2XML}), and writes \file{si\_cubic.xml}, which contains both orders. The \file{.fcs} files list every IFC with the pair or triplet of atoms it couples.
+
+\begin{infobox}
+\textbf{What you should obtain.} Fitting errors of 0.86\% (harmonic) and 0.09\% (cubic). We attribute the larger error of the harmonic fit to the anharmonic part of the forces, which a single displacement of 0.01~\AA{} cannot separate from the harmonic one. In the cubic fit the second-order term is fixed and the third-order term absorbs most of the anharmonic contribution.
+\end{infobox}
+
+\begin{question}
+How would you reduce the harmonic fitting error? Consider a smaller displacement, a pair of opposite displacements, or a simultaneous fit of harmonic and cubic IFCs, and test at least one of these options.
+\end{question}
+
+% ==========================================================
+\section{Stage 5: phonons and thermal conductivity with ANPHON}
+
+ANPHON reads the IFCs from the XML files and the primitive cell from the \texttt{\&cell} block, written in the same Cartesian frame as the supercell. Four runs compute the different quantities:
+\begin{lstlisting}
+$MPIRUN anphon anphon_bands.in > anphon_bands.log   # dispersion and velocities along the path
+$MPIRUN anphon anphon_dos.in   > anphon_dos.log     # DOS, heat capacity, participation ratio
+$MPIRUN anphon anphon_sps.in   > anphon_sps.log     # three-phonon scattering phase space
+$MPIRUN anphon anphon_rta.in   > anphon_rta.log     # lifetimes and thermal conductivity
+\end{lstlisting}
+
+\begin{itemize}
+\item \file{anphon\_bands.in} uses \texttt{KPMODE = 1} along $\Gamma$-X-W-K-$\Gamma$-L, with the same reduced coordinates of the special points used in \file{run\_kaldo.py}. The output \file{si\_bands.bands} contains the frequencies, \file{si\_bands.phvel} the group velocities.
+\item \file{anphon\_dos.in} uses a $20\times20\times20$ mesh (\texttt{KPMODE = 2}) with \texttt{DOS = 1} and \texttt{PRINTPR = 1}. It writes the DOS (\file{si\_dos.dos}), the thermodynamic functions between 0 and 1000~K (\file{si\_dos.thermo}), and the participation ratio of each mode (\file{si\_dos.mesh.pr}).
+\item \file{anphon\_sps.in} computes the scattering phase space weighted by the Bose-Einstein factors at 300~K (\texttt{SPS = 2}), the analogue of the \texttt{phase\_space} attribute of \kaldo. This calculation scales steeply with the number of $q$-points, so it uses the transport mesh.
+\item \file{anphon\_rta.in} sets \texttt{MODE = RTA} on the $5\times5\times5$ mesh at 300~K:
+\end{itemize}
+\begin{lstlisting}
+&general
+  PREFIX = si_rta_5
+  MODE = RTA
+  FCSXML = si_cubic.xml
+  NKD = 1; KD = Si
+  MASS = 28.0855
+  TMIN = 300; TMAX = 300; DT = 10    # same temperature used with kaldo
+  ISMEAR = -1                          # tetrahedron method for the energy delta functions
+/
+&kpoint
+  2
+  5 5 5
+/
+&analysis
+  KAPPA_SPEC = 1   # spectral thermal conductivity kappa(omega)
+/
+\end{lstlisting}
+The RTA run writes the conductivity tensor at each temperature into \file{si\_rta\_5.kl}, the spectral conductivity into \file{si\_rta\_5.kl\_spec}, and frequencies, velocities and linewidths of every irreducible mode into \file{si\_rta\_5.result}.
+
+\begin{infobox}
+\textbf{What you should obtain} ($5\times5\times5$ mesh, 300~K). The optical modes at $\Gamma$ are at 594.8~cm$^{-1}$ (17.83~THz), and $\kappa_\mathrm{RTA} = 367.3$~\WmK, with zero off-diagonal elements. The four ANPHON runs take less than one minute on 8 MPI processes.
+\end{infobox}
+
+% ==========================================================
+\section{Stage 6: per-mode analysis and comparison with \kaldo}
+
+\subsection{Per-mode analysis}
+
+The script \file{plot\_alamode.py} parses the ANPHON outputs and produces the same figures, with the same file names, as \file{plot\_kaldo.py}. The core of the script is the parser of the \file{.result} file. For each irreducible $q$-point and branch it reads the frequency, the velocities of all the symmetry-equivalent $q$-points and the linewidth at 300~K. It then averages $\Gamma_\mu$ over degenerate branches, computes $\tau_\mu = 1/(2\Gamma_\mu)$, the quantum heat capacity $c_\mu$ and the mean free path $\lambda_\mu = |\mathbf{v}_\mu|\tau_\mu$, and evaluates the contribution of each mode to $\kappa$. Each irreducible $q$-point is finally repeated according to its multiplicity, which yields the per-mode data on the full mesh in \file{modes\_alamode.dat}.
+\begin{lstlisting}
+python plot_alamode.py
+\end{lstlisting}
+The script first prints the conductivity read from \file{si\_rta\_5.kl} and the one rebuilt from the per-mode data. The two values coincide (367.30~\WmK). Without the average over degenerate branches the rebuilt value differs by about 1\% on a $10\times10\times10$ mesh, which shows how a detail of the implementation can move the result by an amount comparable to the differences between codes. Figure~\ref{fig:dispersion} shows the dispersion and the DOS.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/dispersion_dos_alamode.png}
+\caption{Phonon dispersion along $\Gamma$-X-W-K-$\Gamma$-L and DOS of Si with the SW potential, computed with ANPHON from the IFCs fitted by ALM in the $3\times3\times3$ supercell. The DOS uses a $20\times20\times20$ mesh and the tetrahedron method.}
+\label{fig:dispersion}
+\end{figure}
+
+\subsection{Comparison with \kaldo}
+
+Run first the \kaldo{} tutorial with its default settings, which writes \file{../BTE/modes\_kaldo.dat}, and then
+\begin{lstlisting}
+python compare_with_kaldo.py              # or: python compare_with_kaldo.py path/to/modes_kaldo.dat
+\end{lstlisting}
+
+\begin{table}[h]
+\centering
+\caption{Results of the two tutorials with default settings ($3\times3\times3$ supercell, $5\times5\times5$ mesh, 300~K, quantum statistics).}
+\label{tab:compare}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & \kaldo{} & ALAMODE\\
+\midrule
+IFCs & finite differences (LAMMPS) & least-squares fit (ALM)\\
+delta functions & adaptive Gaussian & tetrahedron\\
+optical frequency at $\Gamma$ (THz) & 17.83 & 17.83\\
+twofold degenerate modes at X (THz) & 6.65, 12.99, 15.63 & 6.65, 12.99, 15.63\\
+$\kappa_\mathrm{RTA}$ (\WmK) & 373.1 & 367.3\\
+$\kappa_\mathrm{SC}$ (\WmK) & 453.0 & not available\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:compare} shows that the harmonic properties of the two codes coincide to the reported precision, and that the RTA conductivities differ by 1.6\%. Figure~\ref{fig:compare} compares the lifetimes and the cumulative conductivities. The lifetimes follow the same trend over the whole spectrum, with a median deviation of 10--20\% between modes at the same frequency, and isolated deviations up to a factor of 2. The deviations of opposite sign partially compensate in the sum over modes, so the cumulative conductivities remain close at every frequency and mean free path. In both codes the modes with mean free paths longer than 100~nm carry 93\% of $\kappa$.
+
+The harmonic IFCs coincide and the cubic fit has a residual of 0.09\%, so the IFCs are an unlikely source of the deviations. A more plausible source is the treatment of the energy-conserving delta functions on a coarse mesh: \kaldo{} broadens them with Gaussians of adaptive width, while ANPHON integrates them with the tetrahedron method. Study D of Sec.~\ref{sec:assignments} tests this hypothesis.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figures/compare_codes.png}
+\caption{Comparison of \kaldo{} (open circles, blue lines) and ALAMODE (dots, red lines) for Si with the SW potential at 300~K, $5\times5\times5$ mesh. Left: lifetime of each mode. Centre and right: cumulative RTA conductivity as a function of frequency and of mean free path.}
+\label{fig:compare}
+\end{figure}
+
+\begin{question}
+Since ANPHON provides only the RTA, how would you estimate the conductivity of the full BTE solution from the results of the two tutorials? Under which conditions is the ratio $\kappa_\mathrm{SC}/\kappa_\mathrm{RTA}$ computed with \kaldo{} transferable to the ALAMODE result?
+\end{question}
+
+% ==========================================================
+\section{Assignments and convergence studies}
+\label{sec:assignments}
+
+Each study changes one parameter and keeps all the others at their default values. Whenever the same parameter exists in the \kaldo{} tutorial, repeat the study with both codes and discuss the differences.
+
+\begin{center}
+\begin{tabular}{@{}p{0.24\linewidth}p{0.40\linewidth}p{0.29\linewidth}@{}}
+\toprule
+\textbf{Study} & \textbf{What you change} & \textbf{What you report}\\
+\midrule
+A. $q$-point mesh & \texttt{KMESH} = 3, 5, 7, 10, 12, 15 (in \file{01\_make\_alamode\_inputs.py} and \file{plot\_alamode.py}) & $\kappa_\mathrm{RTA}$ of both codes vs mesh\\
+B. Displacement amplitude & \texttt{-{}-mag} in \file{02\_run\_forces.sh}, from 0.005 to 0.04~\AA & fitting errors; acoustic frequencies at $\Gamma$; $\kappa$\\
+C. Cubic cutoff & \texttt{CUTOFF\_CUBIC} = 5.0 and 7.3~Bohr & number of cubic IFCs; $\kappa$\\
+D. Delta functions & \texttt{ISMEAR = -1}, or \texttt{ISMEAR = 1} with \texttt{EPSILON} = 2, 5, 10~cm$^{-1}$ & $\kappa$ vs mesh for each choice\\
+E. Statistics & \texttt{CLASSICAL = 1} in the \texttt{\&general} block of the ANPHON inputs & $\kappa$, compared with \texttt{IS\_CLASSIC = True} in \kaldo\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{question}[Questions for your report]
+\begin{enumerate}[leftmargin=1.4em]
+\item Compare the number of LAMMPS force calculations required by the two workflows. How does the ratio change for a crystal with lower symmetry?
+\item In study C, which three-body interactions of the SW potential are lost with a cutoff of 5.0~Bohr? How large is the effect on $\kappa$?
+\item In study A, does the difference between the two codes decrease when the mesh is refined? Relate the answer to study D.
+\item The tensor printed by ANPHON is exactly isotropic, while the \kaldo{} tensor has small off-diagonal elements. Explain the origin of this difference.
+\item Which of the two workflows would you choose to compute the conductivity of a material with forces from density functional theory, and why?
+\end{enumerate}
+\end{question}
+
+% ==========================================================
+\section{Troubleshooting}
+
+\begin{itemize}
+\item \textbf{\file{displace.py} or \file{extract.py} fail to read \file{si\_supercell.lmp}.} The ALAMODE LAMMPS interface expects \texttt{Atoms} as the last section and five columns per atom. Data files written by the LAMMPS command \texttt{write\_data} contain image flags and a \texttt{Velocities} section, so always use the file written by \file{01\_make\_alamode\_inputs.py}.
+\item \textbf{Large fitting errors or wrong frequencies.} Check that the ALM \texttt{\&cell} and \texttt{\&position} blocks refer to the same structure and frame as \file{si\_supercell.lmp}, and that the atom order coincides. Regenerate all files with \file{01\_make\_alamode\_inputs.py} after any change of the structure.
+\item \textbf{\texttt{alm} stops with a missing \file{libsymspg} library.} ALM depends on spglib; the version used at compile time must be available at run time (set \texttt{LD\_LIBRARY\_PATH} accordingly).
+\item \textbf{Rebuilt $\kappa$ differs from the value in \file{.kl}.} Check that \texttt{KMESH} and \texttt{TEMPERATURE} are the same in \file{plot\_alamode.py} and in the ANPHON input.
+\end{itemize}
+
+% ==========================================================
+\section{Scope of the exercise}
+
+The comparison between two codes is a test of the method, and an agreement within a few percent does not establish that either result is converged. Both codes share the potential, the supercell and the mesh, so they share the corresponding errors. Treat the cross-check as complementary to the convergence studies: it detects mistakes in the setup, such as wrong units or inconsistent structures, which a convergence study alone cannot reveal.
+
+% ==========================================================
+\appendix
+\section{Checklist of output files}
+{\raggedright
+\begin{itemize}
+\item LAMMPS and Python: \file{si\_relaxed.lmp}, \file{si\_supercell.lmp}, \file{alm\_*.in}, \file{anphon\_*.in}.
+\item ALM and LAMMPS: \file{si.pattern\_HARMONIC}, \file{si.pattern\_ANHARM3}, \file{harm*.lammps}, \file{cubic*.lammps}, \file{XFSET.*}, \file{DFSET\_harmonic}, \file{DFSET\_cubic}, \file{si\_harm.xml}, \file{si\_cubic.xml}.
+\item ANPHON: \file{si\_bands.bands}, \file{si\_bands.phvel}, \file{si\_dos.dos}, \file{si\_dos.thermo}, \file{si\_dos.mesh.pr}, \file{si\_sps\_5.sps\_Bose}, \file{si\_rta\_5.kl}, \file{si\_rta\_5.kl\_spec}, \file{si\_rta\_5.result}.
+\item Python: \file{fig\_*.png}, \file{modes\_alamode.dat}, \file{fig\_compare\_codes.png}.
+\end{itemize}
+}
+
+\begin{thebibliography}{9}
+\bibitem{sw1985} F.\,H. Stillinger and T.\,A. Weber, Phys. Rev. B \textbf{31}, 5262 (1985), \href{https://doi.org/10.1103/PhysRevB.31.5262}{doi:10.1103/PhysRevB.31.5262}.
+\bibitem{alamode2014} T. Tadano, Y. Gohda and S. Tsuneyuki, J. Phys.: Condens. Matter \textbf{26}, 225402 (2014), \href{https://doi.org/10.1088/0953-8984/26/22/225402}{doi:10.1088/0953-8984/26/22/225402}.
+\end{thebibliography}
+
+\end{document}

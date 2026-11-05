@@ -1,4 +1,4 @@
-# --- NVE run: record energies and ΔT(t) every 100 steps ---
+# --- NVE run: record energies and dT(t) every 100 steps ---
 units           metal
 dimension       3
 boundary        p p p
@@ -24,12 +24,11 @@ timestep        ${dt_fs}e-3   # fs -> ps (metal units)
 variable        nsteps equal ceil(v_nve_ps/(v_dt_fs*1.0e-3))
 print           "NVE steps = ${nsteps}  (nve_ps=${nve_ps} ps, dt_fs=${dt_fs} fs)"
 
-# Recreate hot/cold groups (same geometry used in Stage 2)
-variable        zmid equal 0.5*lz
-region          HOT  block INF INF INF INF 0.0 ${zmid} units box
-region          COLD block INF INF INF INF ${zmid} INF units box
-group           hot  region HOT
-group           cold region COLD
+# The groups "hot" and "cold" are stored in the restart file: they are exactly
+# the atoms thermostatted at TH and TC in stage 2. Do not redefine them here:
+# a "group" command on an existing group ADDS atoms to it.
+print           "Atoms in hot  = $(count(hot))"
+print           "Atoms in cold = $(count(cold))"
 
 # Temperatures of each half
 compute         Th hot  temp
@@ -60,11 +59,15 @@ print           "# natoms vol_A3 lz_A" file geom.info
 print           "${natoms} ${volA3} ${lzA}" append geom.info
 
 # ---- Plain text outputs (no averaging) ----
-# ΔT output: step time Th Tc dT
-fix FDT all print ${out_every} "${vstep} ${vtime} ${vTh} ${vTc} ${vdT}" file aemd_deltaT.dat screen no title "# step time(ps) Th(K) Tc(K) dT(K)"
+# dT output: step time Th Tc dT
+fix FDT all print ${out_every} "${vstep} ${vtime} ${vTh} ${vTc} ${vdT}" &
+    file aemd_deltaT.dat screen no &
+    title "# step time(ps) Th(K) Tc(K) dT(K)"
 
 # Energy output: step time pe ke etotal temp
-fix FEN all print ${out_every} "${vstep} ${vtime} ${vpe} ${vke} ${vetot} ${vtemp}" file aemd_energy.dat screen no title "# step time(ps) pe(eV) ke(eV) etotal(eV) T(K)"
+fix FEN all print ${out_every} "${vstep} ${vtime} ${vpe} ${vke} ${vetot} ${vtemp}" &
+    file aemd_energy.dat screen no &
+    title "# step time(ps) pe(eV) ke(eV) etotal(eV) T(K)"
 
 # NVE run
 fix             NVE all nve

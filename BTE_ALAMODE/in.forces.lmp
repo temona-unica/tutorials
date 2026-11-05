@@ -1,0 +1,16 @@
+# in.forces.lmp : forces on one displaced supercell (no dynamics)
+# usage: lmp -var cfg harm1.lammps -var out XFSET.harm1 -in in.forces.lmp
+units           metal
+boundary        p p p
+atom_style      atomic
+atom_modify     map yes
+
+read_data       ${cfg}
+pair_style      sw
+pair_coeff      * * potentials/Si.sw Si
+mass            1 28.0855
+
+# positions (unwrapped) and forces, the format read by ALAMODE extract.py
+dump            XF all custom 1 ${out} id xu yu zu fx fy fz
+dump_modify     XF format float %20.15f sort id
+run             0

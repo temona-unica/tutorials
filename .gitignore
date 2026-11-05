@@ -1,0 +1,50 @@
+# LaTeX build files (the compiled PDF is copied into each tutorial folder)
+*/doc/*.aux
+*/doc/*.log
+*/doc/*.out
+*/doc/*.toc
+*/doc/*.pdf
+
+# LAMMPS outputs
+log.lammps
+*.restart
+*.lammpstrj
+Dyn.form
+THIRD
+si_relaxed.lmp
+si_supercell.lmp
+replicated_atoms.xyz
+*_after_*.data
+si_minimized.data
+thermo_clean*.dat
+aemd_*.dat
+geom.info
+
+# kaldo outputs
+dynmat/
+dynmat_dos/
+plots/
+modes_kaldo.dat
+
+# ALAMODE outputs
+BTE_ALAMODE/alm_*.in
+BTE_ALAMODE/anphon_*.in
+BTE_ALAMODE/*.log
+BTE_ALAMODE/*.pattern_*
+BTE_ALAMODE/harm*.lammps
+BTE_ALAMODE/cubic*.lammps
+BTE_ALAMODE/XFSET.*
+BTE_ALAMODE/DFSET_*
+BTE_ALAMODE/si_harm.*
+BTE_ALAMODE/si_cubic.*
+BTE_ALAMODE/si_bands.*
+BTE_ALAMODE/si_dos.*
+BTE_ALAMODE/si_sps_*
+BTE_ALAMODE/si_rta_*
+BTE_ALAMODE/modes_alamode.dat
+
+# figures produced by the scripts (the reference figures live in */doc/figures/)
+/*/fig_*.png
+/*/*.png
+!*/doc/figures/*.png
+__pycache__/

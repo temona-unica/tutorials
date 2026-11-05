@@ -1,47 +1,44 @@
-# -------------------------
 # in.00_relax_and_ifcs.lmp
-# -------------------------
-units		metal
-processors	* * *
-boundary	p p p
-atom_style	atomic
-atom_modify	map yes
-read_data	si.lmp
-pair_style	sw
-pair_coeff	* * potentials/Si.sw Si
-mass		1 28.085
+# Relax the Si unit cell (Stillinger-Weber), build the supercell and compute the
+# second- and third-order interatomic force constants (IFCs) by finite differences.
+# Requires a LAMMPS build with the PHONON package.
 
-thermo_style custom step cella cellb cellc
+units           metal
+boundary        p p p
+atom_style      atomic
+atom_modify     map yes
 
-variable        natoms equal count(all)
+read_data       si.lmp
+pair_style      sw
+pair_coeff      * * potentials/Si.sw Si
+mass            1 28.0855
 
-# ( A ) Relax UNIT CELL ( positions + cell )
+thermo_style    custom step pe press cella cellb cellc
+thermo_modify   format float %18.10f
+
+# (A) Relax the unit cell: atomic positions and cell (isotropic), target pressure 0.
+#     fixedpoint keeps the origin of the cell at (0,0,0) while the cell shrinks or grows.
 min_style       cg
 fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
-minimize        1.0e-30 1.0e-30 1000000 1000000
+minimize        0.0 1.0e-12 10000 100000
 unfix           MIN
-
 write_data      si_relaxed.lmp
 
-# Build supercell
+# (B) Build the supercell (must match NREP in run_kaldo.py and plot_kaldo.py)
+#     and relax it again. For a perfect crystal this changes nothing; for
+#     defects, alloys or interfaces it is required.
 replicate       3 3 3
-
-# ( B ) Relax SUPERCELL again ( highly recommended )
-min_style       cg
 fix             MIN all box/relax iso 0.0 vmax 0.001 fixedpoint 0.0 0.0 0.0
-minimize        1.0e-30 1.0e-30 1000000 1000000
+minimize        0.0 1.0e-12 10000 100000
 unfix           MIN
 write_data      si_supercell.lmp
 
-# Group for PHONON package commands
-group 		core id 1:${natoms}
+# Finite-difference displacement amplitudes (Angstrom)
+variable        gamma2 equal 1.0e-2
+variable        gamma3 equal 4.0e-2
 
-# Finite difference displacements ( Angstrom )
-variable gamma2 equal 1.0 e -2
-variable gamma3 equal 4.0 e -2
-
-print " calculating dynamical matrix ( harmonic IFCs ) "
-dynamical_matrix core eskm ${gamma2} file Dyn.form binary no fold yes
-
-print " calculating third order IFCs "
-third_order core eskm ${gamma3} file THIRD binary no fold yes
+# (C) Second-order IFCs -> Dyn.form ; third-order IFCs -> THIRD
+print           "Computing the dynamical matrix (second-order IFCs)"
+dynamical_matrix all eskm ${gamma2} file Dyn.form binary no
+print           "Computing the third-order IFCs"
+third_order      all eskm ${gamma3} file THIRD    binary no

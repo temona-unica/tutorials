@@ -1,242 +1,186 @@
-from ase.build import bulk
+#!/usr/bin/env python3
+"""
+plot_kaldo.py
+
+Diagnostic plots of the harmonic and anharmonic properties computed by
+run_kaldo.py. Nothing is recomputed: kaldo reloads the arrays stored in
+dynmat/ and plots/, provided that the settings below are the same used in
+run_kaldo.py.
+
+Writes
+    fig_*.png             figures (same names as in the ALAMODE tutorial)
+    modes_kaldo.dat       per-mode table on the full q-mesh
+"""
+
+import warnings
+import numpy as np
+import matplotlib.pyplot as plt
 from ase.io import lammpsdata
 from kaldo.forceconstants import ForceConstants
-from kaldo.conductivity import Conductivity
 from kaldo.phonons import Phonons
-from ase.io import read,write
-import kaldo.controllers.plotter as plotter
-import matplotlib.pyplot as plt
-import numpy as np
-import warnings
+from kaldo.conductivity import Conductivity
 
 warnings.filterwarnings("ignore")
 
-def cumulative_cond_cal(observables, kappa_tensor, prefactor=1/3):
+# ----------------------------------------------------------------------------
+# Settings: identical to run_kaldo.py
+# ----------------------------------------------------------------------------
+NREP = 3
+KMESH = 5
+KDOS = 20
+TEMPERATURE = 300
+IS_CLASSIC = False
+FOLDER = "dynmat"
 
-    """Compute cumulative conductivity based on either frequnecy or mean-free path
+KB = 1.380649e-23        # J/K
+HBAR = 1.054571817e-34   # J s
 
-       input:
-       observables: (ndarray) either phonon frequnecy or mean-free path
-       cond_tensor: (ndarray) conductivity tensor
-       prefactor: (float) prefactor to average kappa tensor, 1/3 for bulk material
+atoms = lammpsdata.read_lammps_data("si_relaxed.lmp", Z_of_type={1: 14}, sort_by_id=True,
+                                    units="metal", style="atomic")
+forceconstants = ForceConstants.from_folder(folder=".", supercell=(NREP, NREP, NREP),
+                                            format="lammps")
+phonons = Phonons(forceconstants=forceconstants, kpts=(KMESH, KMESH, KMESH),
+                  is_classic=IS_CLASSIC, temperature=TEMPERATURE,
+                  folder=FOLDER, storage="numpy")
+rta = Conductivity(phonons=phonons, method="rta", n_iterations=0, storage="numpy")
 
-       ouput:
-       observeables: (ndarray) sorted phonon frequency or mean-free path
-       kappa_cond (ndarray) cumulative conductivity
+# ----------------------------------------------------------------------------
+# Per-mode observables, flattened over (q-point, branch)
+# ----------------------------------------------------------------------------
+physical = phonons.physical_mode.flatten()        # False for the acoustic modes at Gamma
+frequency = phonons.frequency.flatten()           # THz
+heat_capacity = phonons.heat_capacity.flatten()   # J/K per mode
+scattering_rate = phonons.bandwidth.flatten()     # 1/tau, in 1/ps
+phase_space = phonons.phase_space.flatten()
+participation_ratio = phonons.participation_ratio.flatten()
+velocity = phonons.velocity.reshape(-1, 3)        # Angstrom/ps
 
-    """
+with np.errstate(divide="ignore"):
+    lifetime = np.where(physical, 1.0 / scattering_rate, 0.0)       # ps
+group_velocity = np.linalg.norm(velocity, axis=1) / 10.0            # Angstrom/ps -> km/s
+mfp = np.linalg.norm(rta.mean_free_path.reshape(-1, 3), axis=1) / 10.0   # Angstrom -> nm
 
-    # Sum over kappa by directions
-    kappa = np.einsum('maa->m', prefactor * kappa_tensor)
+kappa_tensor = rta.conductivity                                     # (n_modes, 3, 3), W/m/K
+kappa_mode = np.einsum("maa->m", kappa_tensor) / 3.0                # 1/3 of the trace
 
-    # Sort observables
-    observables_argsort_indices = np.argsort(observables)
-    cumulative_kappa = np.cumsum(kappa[observables_argsort_indices])
-    return observables[observables_argsort_indices], cumulative_kappa
+# Consistency check: the sum over modes is the conductivity printed by run_kaldo.py
+print(f"RTA thermal conductivity, sum over modes: {kappa_mode.sum():.2f} W/m/K")
 
-atoms=lammpsdata.read_lammps_data('si_relaxed.lmp',Z_of_type={1:14},sort_by_id='True',units = 'metal',style = 'atomic')
+p = physical
+np.savetxt("modes_kaldo.dat",
+           np.column_stack([frequency[p], heat_capacity[p], scattering_rate[p], lifetime[p],
+                            group_velocity[p], mfp[p], kappa_mode[p]]),
+           header="freq(THz) Cv(J/K) 1/tau(1/ps) tau(ps) vg(km/s) mfp(nm) kappa_mode(W/mK)",
+           fmt="%.6e")
 
 
-nrep = 3
-supercell = np.array([nrep, nrep, nrep])
-write('replicated_atoms.xyz',format ='extxyz',images=atoms.copy().repeat(supercell))
+def scatter(x, y, xlabel, ylabel, fname, logy=False):
+    fig, ax = plt.subplots(figsize=(4.5, 3.5))
+    ax.plot(x, y, ".", ms=3)
+    if logy:
+        ax.set_yscale("log")
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    fig.tight_layout()
+    fig.savefig(fname, dpi=200)
+    plt.close(fig)
 
-# Print reminder information
-print('Supercell structures and LAMMPS input generated.')
-print('Supercell dimension is: ' + str(supercell))
 
-forceconstants = ForceConstants.from_folder(folder='.',supercell=supercell,format='lammps') #creating the forceconstants object
+# ----------------------------------------------------------------------------
+# 1. Dispersion and DOS
+# ----------------------------------------------------------------------------
+k_label = f"{KMESH}_{KMESH}_{KMESH}"
+q = np.loadtxt(f"plots/{k_label}/q")
+dispersion = np.loadtxt(f"plots/{k_label}/dispersion")
+Q = np.loadtxt(f"plots/{k_label}/Q_val")
+names = np.loadtxt(f"plots/{k_label}/point_names", dtype=str)
+names = [r"$\Gamma$" if n in ("G", r"$\Gamma$") else n for n in names]
+dos = np.load(f"plots/{KDOS}_{KDOS}_{KDOS}/dos.npy")   # row 0: frequency, row 1: DOS
 
-kx=3
-ky=3
-kz=3
-kpts = [kx, ky, kz]
-temperature = 300
-is_classic = False
-k_label = str(kx) + '_' + str(ky) + '_' + str(kz)
-
-# Create a phonon object
-phonons = Phonons(forceconstants=forceconstants,kpts=kpts,is_classic=is_classic,temperature=temperature,folder='dynmat',storage='numpy')
-
-# Derive symbols for high symmetry directions in Brillouin zone
-dispersion = np.loadtxt('plots/'+k_label+'/dispersion')
-point_names = np.loadtxt('plots/'+k_label+'/point_names', dtype=str)
-
-point_names_list = []
-for point_name in point_names:
-    if point_name == 'G':
-        point_name = r'$\Gamma$'
-    elif point_name == 'U':
-        point_name = 'U=K'
-    point_names_list.append(point_name)
-
-# Load in the "tick-mark" values for these symbols
-q = np.loadtxt('plots/'+k_label+'/q')
-Q = np.loadtxt('plots/'+k_label+'/Q_val')
-dos_Si = np.load('plots/'+k_label+'/dos.npy')
-
-fig = plt.figure()
-plt.plot(q, dispersion, 'r-', ms=1)
-for i in range(1, 4):
-    plt.axvline(x=Q[i], ymin=0, ymax=2, ls='--',  lw=2, c="k")
-plt.ylabel('Frequency (THz)', fontsize=14)
-plt.xlabel(r'Wave vector ($\frac{2\pi}{a}$)', fontsize=14)
-plt.yticks(np.arange(0, 30, 5))
-plt.xticks(Q, point_names_list)
-plt.ylim([0, 18])
-plt.xlim([Q[0], Q[-1]])
-dosax = fig.add_axes([0.91, .11, .17, .77])
-for d in np.expand_dims(dos_Si[1],0):
-    dosax.plot(d, dos_Si[0],c='r')
-dosax.set_yticks([])
-dosax.set_xticks([])
-dosax.set_xlabel("DOS")
-dosax.set_ylim([0, 18])
-plt.savefig('dispersion.png')
-plt.show()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.5, 4), sharey=True,
+                               gridspec_kw={"width_ratios": [4, 1], "wspace": 0.05})
+ax1.plot(q, dispersion, "-", color="C0", lw=1.2)
+for x in Q[1:-1]:
+    ax1.axvline(x, color="k", lw=0.6)
+ax1.set_xticks(Q)
+ax1.set_xticklabels(names)
+ax1.set_xlim(Q[0], Q[-1])
+ax1.set_ylim(0, None)
+ax1.set_ylabel("Frequency (THz)")
+ax2.plot(dos[1] / dos[1].max(), dos[0], color="C0")
+ax2.set_xticks([])
+ax2.set_xlabel("DOS")
+fig.savefig("fig_dispersion_dos.png", dpi=200, bbox_inches="tight")
 plt.close(fig)
 
+# ----------------------------------------------------------------------------
+# 2. Heat capacity, scattering rate, phase space, participation ratio
+# ----------------------------------------------------------------------------
+scatter(frequency[p], 1e23 * heat_capacity[p], "Frequency (THz)",
+        r"$c_\mu$ ($10^{-23}$ J/K)", "fig_heat_capacity.png")
+scatter(frequency[p], scattering_rate[p], "Frequency (THz)",
+        r"$1/\tau$ (ps$^{-1}$)", "fig_scattering_rate.png")
+scatter(frequency[p], phase_space[p], "Frequency (THz)",
+        "Phase space (kaldo units)", "fig_phase_space.png")
+scatter(frequency[p], participation_ratio[p], "Frequency (THz)",
+        "Participation ratio", "fig_participation_ratio.png")
+
+# ----------------------------------------------------------------------------
+# 3. Lifetimes, group velocities, mean free paths
+# ----------------------------------------------------------------------------
+scatter(frequency[p], lifetime[p], "Frequency (THz)", r"$\tau$ (ps)",
+        "fig_lifetime.png", logy=True)
+scatter(frequency[p], group_velocity[p], "Frequency (THz)", r"$|v_g|$ (km/s)",
+        "fig_group_velocity.png")
+scatter(frequency[p], mfp[p], "Frequency (THz)", r"$\lambda$ (nm)",
+        "fig_mfp.png", logy=True)
+
+# ----------------------------------------------------------------------------
+# 4. Per-mode and cumulative conductivity
+# ----------------------------------------------------------------------------
+scatter(frequency[p], kappa_mode[p], "Frequency (THz)",
+        r"$\kappa_\mu$ (W m$^{-1}$ K$^{-1}$)", "fig_kappa_per_mode.png")
 
 
-frequency = phonons.frequency.flatten(order='C')
-heat_capacity = phonons.heat_capacity.flatten(order='C')
-bandwidth = phonons.bandwidth.flatten(order='C')
-phase_space = phonons.phase_space.flatten(order='C')
-pr = phonons.participation_ratio.flatten(order='C')
+def cumulative(observable, contribution):
+    """Sort the modes by an observable and accumulate their contribution to kappa."""
+    order = np.argsort(observable)
+    return observable[order], np.cumsum(contribution[order])
 
-fig=plt.figure()
-plt.scatter(frequency[3:], 1e23 * heat_capacity[3:], s=5)  # Get rid of the first three non-physical modes while plotting
-plt.xlabel("$\\nu$ (THz)", fontsize=16)
-plt.ylabel(r"$C_{v} \ (10^{23} \ J/K)$", fontsize=16)
-plt.legend(loc=2,frameon = False)
-plt.savefig('heat_capacity.png')
-plt.show()
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 3.5))
+ax1.plot(*cumulative(frequency[p], kappa_mode[p]))
+ax1.set_xlabel("Frequency (THz)")
+ax1.set_ylabel(r"$\kappa_{\rm cum}(\nu)$ (W m$^{-1}$ K$^{-1}$)")
+ax2.plot(*cumulative(mfp[p], kappa_mode[p]))
+ax2.set_xscale("log")
+ax2.set_xlabel(r"$\lambda$ (nm)")
+ax2.set_ylabel(r"$\kappa_{\rm cum}(\lambda)$ (W m$^{-1}$ K$^{-1}$)")
+fig.tight_layout()
+fig.savefig("fig_kappa_cumulative.png", dpi=200)
 plt.close(fig)
 
-# Plot phonon bandwidth vs frequency
-print('\n')
-fig=plt.figure()
-plt.plot(frequency[3:],bandwidth[3:],'.',markersize=10,label= 'broadening shape: ' + str(phonons.broadening_shape))
-plt.ylabel('$\Gamma$ (THz)', fontsize=16)
-plt.xlabel("$\\nu$ (THz)", fontsize=16)
-plt.ylim([bandwidth.min(), bandwidth.max()])
-plt.legend(loc=2,frameon = False)
-plt.savefig('bandwidth.png')
-plt.show()
+# ----------------------------------------------------------------------------
+# 5. Heat capacity per mode as a function of temperature (fine DOS mesh)
+# ----------------------------------------------------------------------------
+phonons_dos = Phonons(forceconstants=forceconstants, kpts=(KDOS, KDOS, KDOS),
+                      is_classic=IS_CLASSIC, temperature=TEMPERATURE,
+                      folder=FOLDER + "_dos", storage="numpy")
+omega = 2 * np.pi * 1e12 * phonons_dos.frequency.flatten()
+omega = omega[phonons_dos.physical_mode.flatten()]
+temperatures = np.linspace(10, 1000, 100)
+cv = []
+for T in temperatures:
+    x = HBAR * omega / (KB * T)
+    cv.append(np.mean(x**2 * np.exp(x) / np.expm1(x)**2))
+fig, ax = plt.subplots(figsize=(4.5, 3.5))
+ax.plot(temperatures, cv, label="quantum (Bose-Einstein)")
+ax.axhline(1.0, color="k", ls="--", lw=0.8, label=r"classical, $k_B$ per mode")
+ax.set_xlabel("Temperature (K)")
+ax.set_ylabel(r"$C_V$ per mode ($k_B$)")
+ax.legend(frameon=False)
+fig.tight_layout()
+fig.savefig("fig_heat_capacity_vs_T.png", dpi=200)
 plt.close(fig)
 
-# Plot phase space vs frequency
-print('\n')
-fig=plt.figure()
-plt.plot(frequency[3:], phase_space[3:], '.', markersize=10)
-plt.ylabel ("Phase space", fontsize=16)
-plt.xlabel("$\\nu$ (THz)", fontsize=16)
-plt.savefig('phase-space.png')
-plt.show()
-plt.close(fig)
-
-# Plot participation ratio vs frequency
-print('\n')
-fig=plt.figure()
-plt.plot(frequency[3:], phase_space[3:], '.', markersize=10)
-plt.ylabel ("PR", fontsize=16)
-plt.xlabel("$\\nu$ (THz)", fontsize=16)
-plt.savefig('PR.png')
-plt.show()
-plt.close(fig)
-
-
-# Load in scattering rate
-scattering_rate = np.load('dynmat/'+k_label+'/300/quantum/bandwidth.npy', allow_pickle=True)
-
-# Derive lifetime, which is inverse of scattering rate
-life_time = scattering_rate ** (-1)
-
-# Denote lists to intake mean free path in each direction
-mean_free_path = []
-for i in range(3):
-    mean_free_path.append(np.loadtxt('dynmat/'+k_label+'/300/quantum/rta/mean_free_path_'+ str(i) + '.dat'))
-
-# Convert list to numpy array and compute norm for mean free path
-# Convert the unit from angstrom  to nanometer
-mean_free_path = np.array(mean_free_path).T
-mean_free_path_norm = np.linalg.norm(mean_free_path.reshape(-1, 3), axis=1) / 10.0
-
-print('\n')
-fig=plt.figure()
-plt.scatter(frequency.flatten(order='C'),life_time,s=10, marker='o')
-plt.yscale('log')
-plt.ylabel(r'$\tau \ (ps)$', fontsize=14)
-plt.xlabel('Frequency (THz)', fontsize=14)
-plt.savefig('tau.png')
-plt.show()
-plt.close(fig)
-
-print('\n')
-fig=plt.figure()
-plt.scatter(frequency.flatten(order='C'),mean_free_path_norm,s=10, marker='o')
-plt.yscale('log')
-plt.ylabel(r'$\lambda$ (nm)', fontsize=14)
-plt.xlabel('Frequency (THz)', fontsize=14)
-plt.savefig('mfp.png')
-plt.show()
-plt.close(fig)
-
-
-group_velocity = np.load('dynmat/'+k_label+'/velocity.npy')
-# Compute norm of group velocity
-# Convert the unit from angstrom / picosecond to kilometer/ second
-group_velocity_norm = np.linalg.norm(group_velocity.reshape(-1, 3), axis=1) / 10.0
-
-print('\n')
-fig=plt.figure()
-plt.scatter(frequency.flatten(order='C'),group_velocity_norm, s=10, marker='o')
-# plt.yscale('log')
-plt.ylabel(r'$v_g$ (km/s)', fontsize=14)
-plt.xlabel('Frequency (THz)', fontsize=14)
-plt.savefig('group_vel.png')
-plt.show()
-plt.close(fig)
-
-# Denote zeros to intake kappa tensor
-kappa_tensor = np.zeros([mean_free_path.shape[0], 3, 3])
-for i in range(3):
-    for j in range(3):
-        kappa_tensor[:, i, j] = np.loadtxt('dynmat/'+k_label+'/300/quantum/rta/conductivity_' + str(i) + '_' + str(j) + '.dat')
-# Sum over the 0th dimension to recover 3-by-3 kappa matrix
-kappa_matrix = kappa_tensor.sum(axis=0)
-print("Bulk thermal conductivity: %.1f W m^-1 K^-1\n" %np.mean(np.diag(kappa_matrix)))
-print("kappa matrix: ")
-print(kappa_matrix)
-print('\n')
-
-# Compute kappa in per mode and cumulative representations
-kappa_per_mode = kappa_tensor.sum(axis=-1).sum(axis=1)
-freq_sorted, kappa_cum_wrt_freq = cumulative_cond_cal(frequency.flatten(order='C'), kappa_tensor)
-lambda_sorted, kappa_cum_wrt_lambda = cumulative_cond_cal(mean_free_path_norm, kappa_tensor)
-
-fig=plt.figure()
-plt.scatter(frequency.flatten(order='C'), kappa_per_mode, s=10, marker='o')
-plt.ylabel(r'$\kappa_{\rm per \ mode}$ (W/mK)',fontsize=14)
-plt.xlabel('Frequency (THz)', fontsize=14)
-plt.savefig('k_permode.png')
-plt.show()
-plt.close(fig)
-
-fig=plt.figure()
-plt.plot(freq_sorted, kappa_cum_wrt_freq, 'r')
-plt.ylabel(r'$\kappa_{cumulative, \omega}$  (W/mK)',fontsize=14)
-plt.xlabel('Frequency (THz)', fontsize=14)
-plt.savefig('kcum_freq.png')
-plt.show()
-plt.close(fig)
-
-fig=plt.figure()
-plt.plot(lambda_sorted, kappa_cum_wrt_lambda, 'r')
-plt.ylabel(r'$\kappa_{cumulative, \lambda}$  (W/mK)',fontsize=14)
-plt.xlabel(r'$\lambda$ (nm)', fontsize=14)
-plt.xscale('log')
-plt.xlim(0.1,1e3)
-plt.savefig('kcum_mfp.png')
-plt.show()
-plt.close(fig)
+print("Figures written: fig_*.png; per-mode table: modes_kaldo.dat")

@@ -29,7 +29,9 @@ variable etotV equal etotal
 variable pressV equal press
 variable volV equal vol
 
-fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${pressV} ${volV} ${etotV}" file thermo_clean_npt.dat screen no title "# step time(ps) T(K) P(bar) V(A^3) Etot(eV)"
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${pressV} ${volV} ${etotV}" &
+    file thermo_clean_npt.dat screen no &
+    title "# step time(ps) T(K) P(bar) V(A^3) Etot(eV)"
 
 variable T equal 300.0
 variable P equal 0.0

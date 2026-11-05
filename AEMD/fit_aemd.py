@@ -8,8 +8,12 @@ Inputs (from the LAMMPS workflow):
 - geom.info          : last non-comment line must be "N_atoms  Volume_A^3  Lz_A"
 - aemd_deltaT.dat    : columns "step  time(ps)  Th  Tc  dT"  (time column optional)
 
-Model (step-like initial condition, PBC):
-<ΔT(t)> = (8 ΔT0 / π^2) * Σ_{n=0..∞} 1/(2n+1)^2 * exp(-((2n+1)π/Lz)^2 * α * t)
+Model (step-like initial condition, periodic cell of length Lz along z):
+<ΔT(t)> = (8 ΔT0 / π^2) * Σ_{n=0..∞} 1/(2n+1)^2 * exp(-(2π(2n+1)/Lz)^2 * α * t)
+
+The wavevectors are 2π(2n+1)/Lz because the temperature profile is periodic
+with period Lz (one hot half and one cold half). Using π(2n+1)/Lz instead
+would overestimate α, and therefore κ, by a factor of 4.
 
 Notes:
 - α returned in Å^2/ps, converted to m^2/s via 1 Å^2/ps = 1e-8 m^2/s
@@ -108,7 +112,7 @@ def model_deltaT(
         raise ValueError("nterms must be >= 1")
     odd = (2 * np.arange(nterms) + 1).astype(float)  # 1, 3, 5, ...
     coef = 1.0 / (odd**2)
-    lam2 = (odd * np.pi / Lz_A) ** 2  # 1/Å^2
+    lam2 = (2.0 * np.pi * odd / Lz_A) ** 2  # 1/Å^2, periodic cell of length Lz
     expo = np.exp(-lam2[:, None] * alpha_A2_per_ps * t_ps[None, :])
     series = np.sum(coef[:, None] * expo, axis=0)
     return (8.0 * dT0 / (np.pi**2)) * series
@@ -142,7 +146,7 @@ def fit_alpha(
     tau_ps = float(t_ps[idx[0]]) if len(idx) > 0 else float(t_ps[-1])
     tau_ps = max(tau_ps, 1e-6)
 
-    alpha_guess = (Lz_A**2) / (np.pi**2 * tau_ps)  # Å^2/ps
+    alpha_guess = (Lz_A**2) / (4.0 * np.pi**2 * tau_ps)  # Å^2/ps, slowest mode only
 
     alphas = alpha_guess * 10 ** np.linspace(-2.0, 2.0, 121)
 
@@ -161,10 +165,13 @@ def fit_alpha(
     if best is None:
         raise RuntimeError("Fit failed during coarse search.")
 
-    # refine locally around best alpha
+    # refine locally around best alpha, shrinking the window at each pass
+    # (final relative resolution on alpha ~ 1e-6)
     _, a0, _ = best
-    for _ in range(6):
-        alphas = a0 * 10 ** np.linspace(-0.25, 0.25, 41)
+    width = 0.05  # decades, slightly larger than the coarse grid step
+    for _ in range(8):
+        alphas = a0 * 10 ** np.linspace(-width, width, 41)
+        width /= 5.0
         best_local = None
         for a in alphas:
             base = model_deltaT(t_ps, a, 1.0, Lz_A, nterms=nterms)

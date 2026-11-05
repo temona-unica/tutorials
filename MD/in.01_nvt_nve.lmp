@@ -36,8 +36,9 @@ min_style cg
 minimize 1e-10 1e-10 2000 20000
 
 # --- initialize velocities at target temperature ---
-variable T equal 300.0
-velocity all create ${T} 12345 mom yes rot yes dist gaussian
+variable T    equal 300.0
+variable seed index 12345     # independent runs: lmp -var seed 4321 ...
+velocity all create ${T} ${seed} mom yes rot yes dist gaussian
 
 # --- clean thermo file (no ave/time, just print every N steps) ---
 variable stepV equal step
@@ -46,7 +47,9 @@ variable tempV equal temp
 variable peV   equal pe
 variable keV   equal ke
 variable etotV equal etotal
-fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${peV} ${keV} ${etotV}" file thermo_clean_nvt_nve.dat screen no title "# step time(ps) T(K) PE(eV) KE(eV) Etot(eV)"
+fix OUT all print 100 "${stepV} ${timeV} ${tempV} ${peV} ${keV} ${etotV}" &
+    file thermo_clean_nvt_nve.dat screen no &
+    title "# step time(ps) T(K) PE(eV) KE(eV) Etot(eV)"
 
 # --- dumps for analysis ---
 dump        Dpos all custom 100 dump_pos.lammpstrj id type x y z

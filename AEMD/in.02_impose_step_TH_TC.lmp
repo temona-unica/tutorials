@@ -30,15 +30,12 @@ timestep        ${dt_fs}e-3
 # Split along z (box units)
 variable        zmid equal 0.5*lz
 region          HOT  block INF INF INF INF 0.0 ${zmid} units box
-region          COLD block INF INF INF INF ${zmid} INF units box
 group           hot  region HOT
-group           cold region COLD
-group           rest subtract all hot cold
+group           cold subtract all hot     # every atom belongs to exactly one half
 
-# Safety: rest should be empty (or tiny). If not, your regions overlap / missed atoms.
+# Safety check: the two halves should contain about N/2 atoms each.
 print           "Atoms in hot  = $(count(hot))"
 print           "Atoms in cold = $(count(cold))"
-print           "Atoms in rest = $(count(rest))"
 
 reset_timestep  0
 thermo          200
